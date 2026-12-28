@@ -291,10 +291,11 @@ func skippedSteps(prev, out *cloudv1.ClusterUpgrade, comps componentsState) []cl
 // UPDATE_FAILED or DEGRADED) or do not settle within componentWatch are
 // recovered, applied again (recoverAddons: the provider updates them with
 // resolveConflicts OVERWRITE), up to maxMoveRecoveries times; then the
-// upgrade halts, saying why, until cluster retry.
+// upgrade halts, saying why, until cluster retry asks for the upgrade
+// (model.Retry.Upgrade): a retry of components alone does not lift it.
 func watchAddons(row *model.Cluster, prev, out *cloudv1.ClusterUpgrade, views []*cloudv1.ManagedResource) {
-	if row.Retry != nil {
-		return // a person retried: the watch starts over (recoveries 0)
+	if row.Retry != nil && row.Retry.Upgrade {
+		return // a person retried the upgrade: the watch starts over (recoveries 0)
 	}
 	out.Recoveries, out.Halted = prev.GetRecoveries(), prev.GetHalted()
 	if out.GetHalted() {

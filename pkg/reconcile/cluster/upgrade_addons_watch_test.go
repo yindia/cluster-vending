@@ -36,7 +36,7 @@ func TestWatchAddons(t *testing.T) {
 		recoveries     int32
 		halted         bool
 		views          []*cloudv1.ManagedResource
-		retry          bool
+		retry          *model.Retry
 		wantRecoveries int32
 		wantHalted     bool
 		wantMessage    string
@@ -51,15 +51,16 @@ func TestWatchAddons(t *testing.T) {
 			wantMessage: "after 3 recoveries: Addon c1-coredns: UPDATE_FAILED"},
 		{name: "halted stays halted", since: time.Hour, recoveries: 3, halted: true, views: updating, wantRecoveries: 3, wantHalted: true,
 			wantMessage: "halted before"},
-		{name: "a retry starts the watch over", since: time.Hour, recoveries: 3, halted: true, views: failedView, retry: true},
+		{name: "an upgrade retry starts the watch over", since: time.Hour, recoveries: 3, halted: true, views: failedView,
+			retry: &model.Retry{At: at, Upgrade: true}},
+		{name: "a component retry does not lift the halt", since: time.Hour, recoveries: 3, halted: true, views: failedView,
+			retry: &model.Retry{At: at, Components: []string{"mesh"}}, wantRecoveries: 3, wantHalted: true, wantMessage: "halted before"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			prev, out := step(tt.since, tt.recoveries, tt.halted)
 			r := *row
-			if tt.retry {
-				r.Retry = &model.Retry{At: at}
-			}
+			r.Retry = tt.retry
 
 			watchAddons(&r, prev, out, tt.views)
 

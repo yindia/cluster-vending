@@ -73,7 +73,7 @@ func (s *Reconciler) sweepCloud(ctx context.Context, row *model.Cluster, records
 	}
 	if !deletes {
 		t.FinishTime, t.Result = timestamppb.New(at), cloudv1.ClusterTeardownResult_CLUSTER_TEARDOWN_RESULT_SKIPPED
-		t.Message = "skipped: the platform does not delete this cluster's EKS cluster (imported), so nothing of its controllers is swept"
+		t.Message = "skipped: the platform does not delete an EKS cluster for this cluster (it is imported, or none was created), so nothing of its controllers is swept"
 		reconcile.AddNote(ctx, reconcile.Normal(ReasonCloudSweepSkipped, t.Message))
 		return true
 	}
@@ -146,13 +146,18 @@ func (s *Reconciler) sweepPass(ctx context.Context, row *model.Cluster) (awsclou
 // is the platform's protected kind the deletion switches to full
 // management, and is not retained. An imported cluster that is only
 // observed (or retained) keeps its EKS cluster, and its nodes and load
-// balancers are not the platform's to delete. With no EKS Cluster object
-// left, a cluster the platform created is swept, an imported one is not.
+// balancers are not the platform's to delete. With its EKS Cluster object
+// gone but recorded, a cluster the platform created is swept, an imported
+// one is not. With no EKS Cluster record at all the platform never made
+// an EKS cluster of the name (it was refused: the account has another
+// cluster of that name), so what carries the name's tags is not its own.
 func (s *Reconciler) eksDeletedInCloud(ctx context.Context, row *model.Cluster, records []model.ManagedResource) (bool, error) {
+	recorded := false
 	for _, r := range records {
 		if r.Kind != awseks.Cluster_Kind || !strings.HasPrefix(r.APIVersion, "eks.") {
 			continue
 		}
+		recorded = true
 		c := &awseks.Cluster{}
 		if err := s.getIgnoreMissing(ctx, client.ObjectKey{Namespace: r.Namespace, Name: r.Name}, c); err != nil {
 			return false, fmt.Errorf("read EKS cluster %s: %w", r.Name, err)
@@ -170,7 +175,7 @@ func (s *Reconciler) eksDeletedInCloud(ctx context.Context, row *model.Cluster, 
 		return len(policies) == 0 || slices.Contains(policies, "*") || slices.Contains(policies, "Delete") ||
 			slices.Contains(policies, "Create"), nil
 	}
-	return !row.Imported, nil
+	return recorded && !row.Imported, nil
 }
 
 // describeLeft names what is left: how many, and the first IDs.

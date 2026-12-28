@@ -295,3 +295,30 @@ func TestNodeStageClockSurvivesARestart(t *testing.T) {
 		"the stage's clock records how it ended")
 	require.NotEmpty(t, eventsOf(d.cluster(t), reconcile.ReasonTeardownTimedOut))
 }
+
+// A cluster the platform created nothing for (its EKS name was refused:
+// the account has a foreign EKS cluster of that name) sweeps nothing: what
+// carries the name's tags is the other cluster's.
+func TestDeletionOfAClusterWithNoEKSRecordDoesNotSweep(t *testing.T) {
+	d, f := withSweep(t)
+	row := d.cluster(t)
+
+	require.True(t, d.svc.sweepCloud(t.Context(), row, nil))
+
+	require.Empty(t, f.terminateCalls, "the instances of the name are another cluster's")
+	require.Empty(t, f.regions, "the account is not even asked")
+}
+
+// A cluster whose EKS Cluster object is already gone, but recorded, is the
+// platform's: its controllers' leftovers are swept.
+func TestDeletionWithARecordedButGoneEKSClusterSweeps(t *testing.T) {
+	d, f := withSweep(t)
+	row := d.cluster(t)
+	records := []model.ManagedResource{{Kind: awseks.Cluster_Kind, APIVersion: awseks.CRDGroupVersion.String(),
+		Namespace: worldNS, Name: "already-gone"}}
+
+	for i := 0; i < 5 && !d.svc.sweepCloud(t.Context(), row, records); i++ {
+	}
+
+	require.ElementsMatch(t, []string{"i-ours1", "i-ours2"}, f.terminateCalls)
+}

@@ -103,23 +103,25 @@ func Plan(p Policy, now time.Time, members []Member) Decision {
 			return d
 		}
 	}
+	// finished is the finished tier before the current one whose soak ends
+	// last; a tier finished long ago must not cut a later tier's soak short.
 	var finished *finishedTier
 	for _, tier := range rolloutOrder {
 		c := d.Tiers[tier]
 		if c.Pending == 0 && c.InProgress == 0 {
 			if last := lastFinished(byTier[tier]); !last.IsZero() {
-				finished = &finishedTier{tier: tier, at: last}
+				if opens := last.Add(p.soak(tier)); finished == nil || opens.After(finished.opens) {
+					finished = &finishedTier{tier: tier, opens: opens}
+				}
 			}
 			continue
 		}
 		d.Tier = tier
-		if finished != nil {
-			if opens := finished.at.Add(p.soak(finished.tier)); now.Before(opens) {
-				d.SoakUntil = opens
-				d.Waiting = fmt.Sprintf("tier %d finished; tier %d starts after the soak, at %s",
-					finished.tier, tier, opens.UTC().Format("2006-01-02 15:04")+" UTC")
-				return d
-			}
+		if finished != nil && now.Before(finished.opens) {
+			d.SoakUntil = finished.opens
+			d.Waiting = fmt.Sprintf("tier %d finished; tier %d starts after the soak, at %s",
+				finished.tier, tier, finished.opens.UTC().Format("2006-01-02 15:04")+" UTC")
+			return d
 		}
 		d.Start, d.Waiting = start(byTier[tier], tier, c, p.MaxInProgress)
 		return d
@@ -128,9 +130,11 @@ func Plan(p Policy, now time.Time, members []Member) Decision {
 	return d
 }
 
+// finishedTier is a tier with no cluster left to upgrade and when its soak
+// ends.
 type finishedTier struct {
-	tier Tier
-	at   time.Time
+	tier  Tier
+	opens time.Time
 }
 
 // start picks a tier's pending clusters to start, by ID, up to its limit.

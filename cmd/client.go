@@ -33,8 +33,9 @@ type verb struct {
 	retry bool
 	// recommend adds --namespace and --only-changes.
 	recommend bool
-	// sort adds --sort (its values, for the help) and --order.
-	sort string
+	// sort adds --sort (its values, for the help) and --order; order is
+	// what --order defaults to, for the help, as the list's API states it.
+	sort, order string
 	// nodes adds --group, --ready, --not-ready, --name and --manifests;
 	// violations --namespace, --engine and --events.
 	nodes, violations bool
@@ -183,7 +184,7 @@ func newResourceCmd(use, short string, verbs []verb) *cobra.Command {
 		}
 		if v.sort != "" {
 			f.StringVar(&o.SortBy, "sort", "", "order the rows by "+v.sort+"; default: the list's own order")
-			f.StringVar(&o.SortOrder, "order", "", "asc or desc; default: the order --sort usually means (largest first for sizes and counts, newest first for times)")
+			f.StringVar(&o.SortOrder, "order", "", "asc or desc; default: "+v.order)
 		}
 		if v.nodes {
 			f.StringVar(&o.NodeGroup, "group", "", "only this node group; default: every group the cluster reports")
@@ -341,13 +342,17 @@ func newClusterCmd() *cobra.Command {
 		verb{use: "takeover <id>", short: "Take over an imported cluster: the platform becomes its owner",
 			run: cli.ClusterTakeOver, args: cobra.ExactArgs(1), etag: true, ack: true, wait: true, noPlatform: true},
 		verb{use: "deprecations <id>", short: "List the cluster's objects written with deprecated or removed API versions (the controller's last scan); -o table, yaml or json",
-			run: cli.ClusterDeprecations, args: cobra.ExactArgs(1), page: true, removed: true, sort: "removed-first, namespace or kind"},
+			run: cli.ClusterDeprecations, args: cobra.ExactArgs(1), page: true, removed: true, sort: "removed-first, namespace or kind",
+			order: "asc (removed-first: removed API versions first; namespace and kind A to Z)"},
 		verb{use: "recommendations <id>", short: "Recommend the requests and limits of the cluster's containers from a week of recorded usage (read-only: nothing is installed); -o table, yaml or json",
-			run: cli.ClusterRecommendations, args: cobra.ExactArgs(1), page: true, recommend: true, sort: "namespace, cpu-change or memory-change (the size of the change)"},
+			run: cli.ClusterRecommendations, args: cobra.ExactArgs(1), page: true, recommend: true, sort: "namespace, cpu-change or memory-change (the size of the change)",
+			order: "asc, except cpu-change and memory-change (largest change first)"},
 		verb{use: "nodes <id>", short: "List the nodes of the cluster's node groups (all, or --group): status, instance type, zone, capacity, kubelet, NodeClaim and requested CPU, memory and pods, with a totals line per group (CPU and memory allocatable vs requested, read live); --manifests prints the groups' NodePool and EC2NodeClass YAML; -o wide, yaml or json",
-			run: cli.ClusterNodes, args: cobra.ExactArgs(1), page: true, nodes: true, sort: "name, age, readiness, cpu-requested-percent, memory-requested-percent or pod-count"},
+			run: cli.ClusterNodes, args: cobra.ExactArgs(1), page: true, nodes: true, sort: "name, age, readiness, cpu-requested-percent, memory-requested-percent or pod-count",
+			order: "asc (smallest first for sizes and counts, oldest first for age)"},
 		verb{use: "violations <id>", short: "List the policy violations the cluster's engines report (Kyverno, Gatekeeper); --events lists the policy and admission events of the last hour instead; -o wide, yaml or json",
-			run: cli.ClusterViolations, args: cobra.ExactArgs(1), page: true, violations: true, sort: "namespace, engine or severity (violations); time or count (--events)"},
+			run: cli.ClusterViolations, args: cobra.ExactArgs(1), page: true, violations: true, sort: "namespace, engine or severity (violations); time or count (--events)",
+			order: "asc for violations; desc for --events (newest or most frequent first)"},
 		verb{use: "events <id>", short: "List what the controller reported about the cluster, newest first (kept for about an hour; get shows the last ten for good); -o table, yaml or json",
 			run: cli.ClusterEvents, args: cobra.ExactArgs(1), page: true, warnings: true},
 		verb{use: "versions", short: "List the Kubernetes minors clusters can run: per channel the minor its release offers, the default, the upgrade target, end of support, and the minors on extended support (on no channel, Manual clusters only); --channel shows every minor of that channel's release",

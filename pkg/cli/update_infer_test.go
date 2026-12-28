@@ -102,6 +102,10 @@ func TestClusterUpdateInfersTheMask(t *testing.T) {
 		{name: "labels changed", wantMask: []string{"labels"}, wantETag: "etag-1",
 			manifest: "apiVersion: cluster-vending.io/v1\nkind: Cluster\nmetadata: {name: prod-eks, tenant: acme, id: " + inferCluster +
 				", labels: {env: prod, team: a}}\nspec: {region: us-west-1}\n"},
+		{name: "labels stated empty are removed", wantMask: []string{"labels"}, wantETag: "etag-1",
+			manifest: "apiVersion: cluster-vending.io/v1\nkind: Cluster\nmetadata: {name: prod-eks, tenant: acme, id: " + inferCluster +
+				", labels: {}}\nspec: {region: us-west-1}\n",
+			progress: []string{"labels: env=prod → {}"}},
 		{name: "nothing changed: the add-ons the server merges in are not a change", noUpdate: true,
 			manifest: clusterHead + "spec: {region: us-west-1, controlPlane: {kubernetesVersion: \"1.36\"}, aws: {addons: [{name: metrics-server}]}}\n",
 			progress: []string{"nothing to change"}},
@@ -307,5 +311,29 @@ func TestClusterUpdateIgnoresTheVersionOfAnAutomaticCluster(t *testing.T) {
 				t.Errorf("note = %v, want %v\n%s", got, tt.note, progress.String())
 			}
 		})
+	}
+}
+
+// A list the manifest states as empty is cleared: the principal's access
+// is removed, not kept because protojson leaves an empty list unset.
+func TestClusterUpdateClearsAListStatedEmpty(t *testing.T) {
+	current := storedCluster()
+	current.Spec.Access = &cloudv1.AccessSpec{AdminPrincipals: []string{"arn:aws:iam::123456789012:role/admin"}}
+	api := &updateCluster{current: current}
+	var out, progress bytes.Buffer
+	o := Options{Input: writeManifest(t, clusterHead+"spec: {region: us-west-1, access: {adminPrincipals: []}}\n"), Progress: &progress}
+
+	if err := Run(t.Context(), ClusterUpdate, Clients{Cluster: api}, o, &out, OutputTable); err != nil {
+		t.Fatal(err)
+	}
+
+	if api.updated == nil {
+		t.Fatalf("UpdateCluster not called; progress:\n%s", progress.String())
+	}
+	if got := api.updated.GetUpdateMask().GetPaths(); !slices.Equal(got, []string{"spec.access.admin_principals"}) {
+		t.Errorf("mask = %v", got)
+	}
+	if got := api.updated.GetCluster().GetSpec().GetAccess().GetAdminPrincipals(); len(got) != 0 {
+		t.Errorf("admin principals sent = %v, want none", got)
 	}
 }

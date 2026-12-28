@@ -94,7 +94,11 @@ func ClusterUpdate(ctx context.Context, c Clients, o Options) (proto.Message, er
 		desired = clusterAsStored(cl)
 	}
 	desired = withoutAutomaticVersion(o, current, desired)
-	mask, err := inferredMask(o, "cluster "+current.GetName(), current, desired, updatemask.Cluster)
+	emptied, err := m.emptied(cl.ProtoReflect().Descriptor())
+	if err != nil {
+		return nil, err
+	}
+	mask, err := inferredMask(o, "cluster "+current.GetName(), current, desired, updatemask.Cluster, emptied)
 	if err != nil || len(mask) == 0 {
 		return nil, err
 	}

@@ -22,8 +22,9 @@ const maxValue = 60
 // inferredMask is the mask of an update: the fields the manifest
 // (desired) states that differ from the object now (current),
 // printed one per line to Progress. Empty: nothing to change, said so.
-func inferredMask(o Options, what string, current, desired proto.Message, accepted []string) ([]string, error) {
-	changes, err := updatemask.Diff(current, desired, accepted)
+// emptied are the lists and maps the manifest states as empty, cleared.
+func inferredMask(o Options, what string, current, desired proto.Message, accepted, emptied []string) ([]string, error) {
+	changes, err := updatemask.Diff(current, desired, accepted, emptied)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
@@ -110,6 +111,9 @@ func commonPrefix(names []string) string {
 }
 
 func mapText(m protoreflect.Map) string {
+	if m.Len() == 0 {
+		return "{}"
+	}
 	var kv []string
 	m.Range(func(k protoreflect.MapKey, v protoreflect.Value) bool {
 		kv = append(kv, fmt.Sprintf("%s=%v", k.String(), v.Interface()))

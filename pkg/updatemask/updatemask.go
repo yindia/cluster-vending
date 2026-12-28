@@ -95,12 +95,19 @@ func why(path string) string {
 
 // Diff is what an update of current to desired changes, as mask paths of
 // accepted, in path order. Only what desired states counts: a field it
-// leaves unset is not mentioned and stays as it is (to clear one, name it
-// in an explicit mask). A changed field that accepted does not cover is a
+// leaves unset is not mentioned and stays as it is (a list or map is
+// cleared by stating it empty, see emptied). A changed field that accepted does not cover is a
 // *FixedError. Repeated and map fields are compared whole.
-func Diff(current, desired proto.Message, accepted []string) ([]Change, error) {
+//
+// emptied are the paths of the lists and maps the manifest states as empty
+// (Emptied): desired cannot say so itself, as an empty list or map is
+// unset in a message. Each one that is not empty now is cleared.
+func Diff(current, desired proto.Message, accepted, emptied []string) ([]Change, error) {
 	d := differ{accepted: accepted}
 	d.walk("", current.ProtoReflect(), desired.ProtoReflect())
+	for _, path := range emptied {
+		d.emptied(path, current.ProtoReflect())
+	}
 	if len(d.fixed) > 0 {
 		slices.Sort(d.fixed)
 		return nil, &FixedError{Paths: d.fixed}
@@ -137,6 +144,76 @@ func (d *differ) walk(prefix string, cur, des protoreflect.Message) {
 		}
 		return true
 	})
+}
+
+// emptied records the clearing of the list or map at path, when it is not
+// empty now. A path inside an accepted field is not one: that field is
+// compared whole by walk.
+func (d *differ) emptied(path string, cur protoreflect.Message) {
+	names := strings.Split(path, ".")
+	if skipped[names[0]] || slices.ContainsFunc(d.accepted, func(p string) bool { return strings.HasPrefix(path, p+".") }) {
+		return
+	}
+	for i, name := range names {
+		fd := cur.Descriptor().Fields().ByName(protoreflect.Name(name))
+		if fd == nil || !cur.Has(fd) {
+			return // unknown, or not set now: nothing to clear
+		}
+		if i < len(names)-1 {
+			if fd.Message() == nil || fd.IsList() || fd.IsMap() {
+				return
+			}
+			cur = cur.Get(fd).Message()
+			continue
+		}
+		switch {
+		case !fd.IsList() && !fd.IsMap():
+		case slices.Contains(d.accepted, path):
+			d.changes = append(d.changes, Change{Path: path, Field: fd, From: cur.Get(fd), To: cur.NewField(fd), WasSet: true})
+		default:
+			d.fixed = append(d.fixed, path)
+		}
+	}
+}
+
+// Emptied are the mask paths of the lists and maps doc, a manifest decoded
+// as JSON (protojson or proto field names), states as empty: [] or {}.
+func Emptied(md protoreflect.MessageDescriptor, doc map[string]any) []string {
+	var out []string
+	emptiedIn(md, "", doc, &out)
+	slices.Sort(out)
+	return out
+}
+
+func emptiedIn(md protoreflect.MessageDescriptor, prefix string, doc map[string]any, out *[]string) {
+	for key, value := range doc {
+		fd := md.Fields().ByJSONName(key)
+		if fd == nil {
+			fd = md.Fields().ByName(protoreflect.Name(key))
+		}
+		if fd == nil {
+			continue
+		}
+		path := string(fd.Name())
+		if prefix != "" {
+			path = prefix + "." + path
+		}
+		switch v := value.(type) {
+		case []any:
+			if fd.IsList() && len(v) == 0 {
+				*out = append(*out, path)
+			}
+		case map[string]any:
+			switch {
+			case fd.IsMap():
+				if len(v) == 0 {
+					*out = append(*out, path)
+				}
+			case fd.Message() != nil && !fd.IsList():
+				emptiedIn(fd.Message(), path, v, out)
+			}
+		}
+	}
 }
 
 // covers reports whether an accepted path is inside path.

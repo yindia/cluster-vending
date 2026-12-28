@@ -147,3 +147,30 @@ test("the diff compares repeated fields whole and descends only into covered mes
   assert.deepEqual(changes.map((change) => change.path), ["spec.control_plane.endpoint_access.public_access_cidrs"]);
   assert.deepEqual(fixed, []);
 });
+
+test("a list or map stated empty is cleared, as the CLI's update -f does", () => {
+  const withAdmin = clone(ClusterSchema, cluster);
+  withAdmin.spec!.access = create(AccessSpecSchema, { adminPrincipals: ["arn:aws:iam::111122223333:role/admin"] });
+  const baseline: UpdateBaseline = { kind: "Cluster", resource: withAdmin, asRequested: true };
+  const text = updateManifestText(baseline)
+    .replace(/adminPrincipals:\n\s+- arn:aws:iam::111122223333:role\/admin/, "adminPrincipals: []")
+    .replace(/labels:\n\s+env: prod/, "labels: {}");
+  assert.match(text, /adminPrincipals: \[\]/);
+  assert.match(text, /labels: \{\}/);
+  const parsed = parseUpdateManifest(text, "acme", baseline);
+  const request = fromJsonString(UpdateClusterRequestSchema, parsed.requestJson);
+  assert.deepEqual(request.updateMask?.paths, ["labels", "spec.access.admin_principals"]);
+  assert.deepEqual(request.cluster?.spec?.access?.adminPrincipals ?? [], []);
+  assert.deepEqual(request.cluster?.labels, {});
+  assert.deepEqual(parsed.changes.map((change) => [change.path, change.to]), [["labels", "{}"], ["spec.access.admin_principals", "[]"]]);
+});
+
+test("a list the manifest leaves out stays as it is", () => {
+  const withAdmin = clone(ClusterSchema, cluster);
+  withAdmin.spec!.access = create(AccessSpecSchema, { adminPrincipals: ["arn:aws:iam::111122223333:role/admin"] });
+  const baseline: UpdateBaseline = { kind: "Cluster", resource: withAdmin, asRequested: true };
+  const text = updateManifestText(baseline).replace(/\n\s+access:\n\s+adminPrincipals:\n\s+- arn:aws:iam::111122223333:role\/admin/, "").replace("displayName: Payments", "displayName: Renamed");
+  assert.doesNotMatch(text, /adminPrincipals/);
+  const request = fromJsonString(UpdateClusterRequestSchema, parseUpdateManifest(text, "acme", baseline).requestJson);
+  assert.deepEqual(request.updateMask?.paths, ["display_name"]);
+});

@@ -1,4 +1,4 @@
-import { clone, create, fromJsonString, toJson, toJsonString, type DescField, type DescMessage, type MessageShape } from "@bufbuild/protobuf";
+import { clone, create, fromJsonString, toJson, toJsonString, type DescField, type DescMessage, type JsonObject, type MessageShape } from "@bufbuild/protobuf";
 import { isReflectList, isReflectMap, isReflectMessage, reflect, type ReflectMessage } from "@bufbuild/protobuf/reflect";
 import { ClusterSchema, UpgradeMode, type Cluster } from "../../gen/cloud/v1/cluster_pb";
 import { NetworkSchema, NetworkState, type Network } from "../../gen/cloud/v1/network_pb";
@@ -59,7 +59,7 @@ function shown(field: DescField, message: ReflectMessage): string {
 /**
  * The changes an update of `current` to `desired` makes, as mask paths of `accepted`, the way
  * the CLI works them out (pkg/updatemask.Diff): only what desired states counts, so a field it
- * leaves unset stays as it is. Repeated and map fields compare whole. A changed field no
+ * leaves unset stays as it is; a list or map stated empty (`emptied`, see emptiedPaths) is cleared. Repeated and map fields compare whole. A changed field no
  * accepted path covers is refused with why.
  */
 /** `current` with the fields of `paths` taken from `desired`: the object as the update leaves it. */
@@ -84,10 +84,28 @@ export function mergeUpdate<S extends DescMessage>(schema: S, current: MessageSh
   return merged;
 }
 
-export function diffUpdate<S extends DescMessage>(schema: S, current: MessageShape<S>, desired: MessageShape<S>, accepted: readonly string[]): { changes: FieldChange[]; fixed: string[] } {
+export function diffUpdate<S extends DescMessage>(schema: S, current: MessageShape<S>, desired: MessageShape<S>, accepted: readonly string[], emptied: readonly string[] = []): { changes: FieldChange[]; fixed: string[] } {
   const changes: FieldChange[] = [];
   const fixed: string[] = [];
   const covers = (path: string) => accepted.some((item) => item.startsWith(`${path}.`));
+  // A list or map stated empty is unset in desired: only `emptied` says it was stated.
+  const clear = (path: string) => {
+    const names = path.split(".");
+    if (skipped.has(names[0]) || accepted.some((item) => path.startsWith(`${item}.`))) return;
+    let cur = reflect(schema, current);
+    for (const [index, name] of names.entries()) {
+      const field = cur.fields.find((item) => item.name === name);
+      if (!field || !cur.isSet(field)) return;
+      if (index < names.length - 1) {
+        if (field.fieldKind !== "message") return;
+        cur = cur.get(field) as ReflectMessage;
+        continue;
+      }
+      if (field.fieldKind !== "list" && field.fieldKind !== "map") return;
+      if (accepted.includes(path)) changes.push({ path, from: shown(field, cur), to: field.fieldKind === "list" ? "[]" : "{}" });
+      else fixed.push(path);
+    }
+  };
   const walk = (prefix: string, cur: ReflectMessage, des: ReflectMessage) => {
     for (const field of des.fields) {
       if (!des.isSet(field)) continue;
@@ -100,7 +118,26 @@ export function diffUpdate<S extends DescMessage>(schema: S, current: MessageSha
     }
   };
   walk("", reflect(schema, current), reflect(schema, desired));
+  emptied.forEach(clear);
   return { changes: changes.sort((a, b) => a.path.localeCompare(b.path)), fixed: fixed.sort() };
+}
+
+/** The mask paths of the lists and maps a manifest's JSON states as empty ([] or {}), as pkg/updatemask.Emptied. */
+export function emptiedPaths(schema: DescMessage, doc: JsonObject, prefix = ""): string[] {
+  const out: string[] = [];
+  for (const [key, value] of Object.entries(doc)) {
+    const field = schema.fields.find((item) => item.jsonName === key || item.name === key);
+    if (!field || !value || typeof value !== "object") continue;
+    const path = prefix ? `${prefix}.${field.name}` : field.name;
+    if (Array.isArray(value)) {
+      if (field.fieldKind === "list" && value.length === 0) out.push(path);
+    } else if (field.fieldKind === "map") {
+      if (Object.keys(value).length === 0) out.push(path);
+    } else if (field.fieldKind === "message") {
+      out.push(...emptiedPaths(field.message, value, path));
+    }
+  }
+  return out.sort();
 }
 
 function why(path: string): string {
@@ -161,7 +198,7 @@ export function parseUpdateManifest(text: string, tenantId: string, baseline: Up
     if (!current.etag) throw new ManifestError("Reload the network: an etag is required for a reviewed update.");
     if (current.status?.state === NetworkState.IMPORTED || current.status?.state === NetworkState.DELETING) throw new ManifestError("This network cannot be updated in its current state.");
     const desired = decodeChecked(NetworkSchema, resourceJson(manifest), manifest.at, undefined, false);
-    const { changes, fixed } = diffUpdate(NetworkSchema, current, desired, networkUpdatePaths);
+    const { changes, fixed } = diffUpdate(NetworkSchema, current, desired, networkUpdatePaths, emptiedPaths(NetworkSchema, resourceJson(manifest)));
     refuseFixed(fixed, manifest);
     if (!changes.length) throw new ManifestError("Nothing to change: the manifest states the network as it is.");
     // Fields left out stay as they are: the rules apply to the network as the update leaves it.
@@ -195,7 +232,7 @@ export function parseUpdateManifest(text: string, tenantId: string, baseline: Up
     notes.push(`kubernetesVersion ${want} is ignored: upgrades are automatic, the release channel sets the version${have ? ` (now ${have})` : ""}.`);
     desired.spec.controlPlane.kubernetesVersion = have;
   }
-  const { changes, fixed } = diffUpdate(ClusterSchema, current, desired, clusterUpdatePaths);
+  const { changes, fixed } = diffUpdate(ClusterSchema, current, desired, clusterUpdatePaths, emptiedPaths(ClusterSchema, resourceJson(manifest)));
   refuseFixed(fixed, manifest);
   if (!changes.length) throw new ManifestError("Nothing to change: the manifest states the cluster as it is.");
   const merged = mergeUpdate(ClusterSchema, current, desired, changes.map((change) => change.path));

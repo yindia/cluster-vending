@@ -88,7 +88,11 @@ func NetworkUpdate(ctx context.Context, c Clients, o Options) (proto.Message, er
 		// Only the resolved spec: compare with the defaults the server stores.
 		desired = networkAsStored(n)
 	}
-	mask, err := inferredMask(o, "network "+current.GetName(), current, desired, updatemask.Network)
+	emptied, err := m.emptied(n.ProtoReflect().Descriptor())
+	if err != nil {
+		return nil, err
+	}
+	mask, err := inferredMask(o, "network "+current.GetName(), current, desired, updatemask.Network, emptied)
 	if err != nil || len(mask) == 0 {
 		return nil, err
 	}

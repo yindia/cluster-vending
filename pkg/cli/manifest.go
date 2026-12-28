@@ -10,9 +10,11 @@ import (
 
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"sigs.k8s.io/yaml"
 
 	cloudv1 "github.com/yindia/cluster-vending/pkg/gen/go/cloud/v1"
+	"github.com/yindia/cluster-vending/pkg/updatemask"
 )
 
 // APIVersion is the apiVersion of every manifest.
@@ -139,6 +141,20 @@ func (m *Manifest) decode(fields map[string]any, msg proto.Message) error {
 func removedNodeGroupField(err error) bool {
 	msg := err.Error()
 	return strings.Contains(msg, `unknown field "defaultNodePool"`) || strings.Contains(msg, `unknown field "nodeGroups"`)
+}
+
+// emptied are the mask paths of the lists and maps the manifest states as
+// empty, for a resource of md: a Network or a Cluster.
+func (m *Manifest) emptied(md protoreflect.MessageDescriptor) ([]string, error) {
+	spec, err := m.spec()
+	if err != nil {
+		return nil, err
+	}
+	doc := map[string]any{"spec": spec}
+	if m.Metadata.Labels != nil && len(m.Metadata.Labels) == 0 {
+		doc["labels"] = map[string]any{} // stated as {}; left out it is nil
+	}
+	return updatemask.Emptied(md, doc), nil
 }
 
 // Network is the manifest as a cloud.v1 Network.

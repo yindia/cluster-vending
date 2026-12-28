@@ -1,0 +1,327 @@
+# PROP-08: Components as a DAG, executed by a generic walker
+
+| | |
+|---|---|
+| Status | Draft (2026-12-28) |
+| Author | `<author>` |
+| Date | 2026-12-28 |
+| Reviewers | `<reviewers>` |
+| Related | [architecture.md](../architecture.md): Platform components, Components and the catalog, Helm operations, Deletion; [PROP-03](PROP-03-component-placement.md) (phases, the platform pool); [PROP-06](PROP-06-argocd-component-delivery.md) (Argo CD: not now, a later engine behind the same interface) |
+
+## 1. Summary
+
+Everything installed on a cluster becomes a `ComponentDefinition` in YAML, a node of one DAG: the EKS
+add-ons, the Helm releases and the native Kubernetes objects. Each node names what it `requires`.
+Those edges are the only order there is: the code adds none, and it holds no install order of its own.
+
+The cluster's infrastructure (network, EKS cluster, default managed node group, cluster IAM) stays
+with its own pipeline (`pkg/crossplane/aws` rendering, `pkg/crossplane/sequence` applying), as today.
+It appears in the graph as two **external** nodes, `cluster` and `system-nodes`. The walk observes
+them and never creates or deletes them, and components order themselves against them in YAML
+(`requires: [system-nodes]`).
+
+The walker is generic. Each reconcile, it reads every node's status through its kind's backend and
+acts on every node whose requirements are all Ready: it creates the Absent ones, updates the
+OutOfDate ones, and waits for the ones in progress. So it moves from one step to the next only once
+that step succeeded, and nodes that do not depend on each other go in parallel. Uninstall is the same
+walk in reverse: a node is deleted once nothing present requires it, and what it requires waits
+until it is gone.
+
+Every install kind provides the same four methods, and a factory picks the engine for each kind:
+
+```go
+type Backend interface {
+    Status(ctx, Target, Component) (Status, error) // Unknown, Absent, Progressing, Ready, OutOfDate, Failed
+    Create(ctx, Target, Component) error
+    Update(ctx, Target, Component) error
+    Delete(ctx, Target, Component) error
+}
+```
+
+| Install kind | What it is | Engine now | Later (same interface, not built now) |
+|---|---|---|---|
+| `addon` | the cloud's add-on of the cluster: on AWS an EKS add-on | `crossplane` (`eks.Addon`, as today) | another cloud's add-on API: one more engine |
+| `helm` | a Helm release in the workload cluster | `crossplane-helm` (provider-helm `Release`, as today) | `argocd` (PROP-06) |
+| `manifests` | Kubernetes objects in the workload cluster | `apply` (server-side apply through the workload kubeconfig, as the Karpenter pools today) | `crossplane-kubernetes` (provider-kubernetes `Object`) |
+| `crossplane` | a component's own managed resources in the management cluster (a bucket, a queue) | `crossplane` (through `pkg/crossplane/sequence`) | none needed; not used by the shipped catalog yet |
+
+Adding a component is adding a YAML file, and removing one is deleting it. Neither touches the
+walker; Go changes only for a new install kind or engine.
+
+## 2. How it works today
+
+Checked against `main` (2026-12-28).
+
+- **Ordering is re-derived five times.** `requires` is topo-sorted (`release.UpgradeOrder`,
+  `pkg/release/catalog.go:173`) and stable-sorted by `sequence` (`component.PlatformComponents`,
+  `pkg/component/management.go:265`). The same order is re-implemented by the Helm gate
+  (`helm_gate.go`), release moves (`component.MoveOrder`), catalog changes (`catalogOrder`,
+  `catalog_change.go:260`) and deletion (`definitionOrder`, `delete_stage.go:92`).
+- **Only Helm is a component.** `spec.install` allows `helm` alone (CEL, `component_types.go:269`).
+- **EKS add-ons are a separate path.** Their catalog is `pkg/crossplane/aws/addons.yaml`; they are
+  rendered with the cluster (`addons.go`), released in the node groups' wave, watched by
+  `watchAddons`, and deleted in stage 6.
+- **Native objects are hard-coded.** The platform pool's `NodePool`/`EC2NodeClass` are applied from Go
+  (`nodegroups.go:336`). "The platform pool is Ready" is a phase inferred from `${platform.*}`
+  placeholders (`phase.go`, `platform_pool_gate.go`).
+- **The pass order is Go**: `installPlatform`, then node groups, then `installTenant`
+  (`reconcile.go:100`). **Deletion is seven fixed stages** (`delete.go:46`).
+
+## 3. Goals and non-goals
+
+### Goals
+
+1. **One graph, one walker** for components. Create, update and delete all take their order from
+   the DAG: install, uninstall, Kubernetes upgrades, release moves and catalog changes. There is no
+   second ordering.
+2. **Every edge is in YAML.** The code adds no implicit edges; the infrastructure is two named
+   external nodes that components require explicitly.
+3. **Every kind has the same four methods**, Create, Update, Delete and Status, behind a factory. A
+   new engine (Argo CD) is a backend, not a change to the walker.
+4. **Existing clusters keep their behaviour**: the same objects with the same names, in the same order
+   where the graph says so. Nothing is reinstalled.
+
+### Non-goals
+
+- **The cluster's infrastructure as components.** Network, EKS, node groups and cluster IAM stay in
+  their tested pipeline. Moving them into YAML would take templating (one subnet per zone), outputs
+  between nodes and import adoption, to replace code that works. Decided 2026-12-28 (section 6).
+- Argo CD. It stays a later engine (PROP-06); only the seam is built.
+- A general workflow engine. Nodes have no steps, loops or conditions of their own; a component's
+  internal parts stay ordered inside its backend (a chart's CRDs before the chart, as today).
+
+## 4. Design
+
+### 4.1 The component YAML
+
+`spec.install` holds exactly one of `addon`, `helm`, `manifests` or `crossplane`, and `requires` is
+the edge list. A bundle (`includes`) is a node with nothing of its own: it is Ready once its members
+are, so `requires: [addons]` means every member of the `addons` bundle.
+
+```yaml
+# EKS add-ons, together, on the default node group (made right after the cluster).
+metadata: {name: vpc-cni}
+spec:
+  provider: aws
+  management: Platform
+  namespace: kube-system
+  requires: [system-nodes]
+  install:
+    addon:
+      name: vpc-cni
+      configuration: {enableNetworkPolicy: "true", nodeAgent: {enabled: true}}
+---
+metadata: {name: addons}
+spec:
+  management: Platform
+  includes: [vpc-cni, kube-proxy, coredns, eks-pod-identity-agent, aws-ebs-csi-driver]
+---
+# A Helm release: the node provisioner, once every add-on is Ready.
+metadata: {name: karpenter}
+spec:
+  management: Platform
+  role: NodeProvisioner
+  namespace: kube-system
+  requires: [addons]
+  install:
+    helm: {repository: oci://public.ecr.aws/karpenter, chart: karpenter}
+---
+# Kubernetes objects: the platform pool, once Karpenter is Ready.
+metadata: {name: platform-pool}
+spec:
+  management: Platform
+  requires: [karpenter]
+  install:
+    manifests:
+      objects:
+        - {apiVersion: karpenter.k8s.aws/v1, kind: EC2NodeClass, metadata: {name: platform}, spec: {role: "${cluster.karpenterNodeRole}", ...}}
+        - {apiVersion: karpenter.sh/v1, kind: NodePool, metadata: {name: platform}, spec: {...}}
+---
+# Charts on the pool require it, explicitly.
+metadata: {name: istiod}
+spec:
+  management: Platform
+  requires: [istio-base, platform-pool]
+  install:
+    helm: {repository: https://istio-release.storage.googleapis.com/charts, chart: istiod}
+```
+
+What changes in the API:
+
+- **`spec.install`**: `addon`, `manifests` and `crossplane` join `helm` (CEL: exactly one).
+- **`spec.sequence`**: removed, and so are `role`'s ordering effect and the phases inferred from
+  placeholders. Each becomes a `requires`. `--check` refuses a component whose values use
+  `${platform.*}` without (transitively) requiring the component that makes the platform pool.
+- **Placeholders** stay as today (`${cluster.*}`, `${region}`, `${tenant.*}`, `${platform.*}`): the
+  cluster's pipeline provides them, so no outputs pass between nodes.
+
+Versions keep their sources: charts from the `Release` (`release.yaml`); add-ons from EKS for the
+cluster's minor, or the tenant's pin. `manifests` and `crossplane` objects are part of the
+definition, so changing them is a catalog change.
+
+### 4.2 The walker (`pkg/dag`, built)
+
+Pure code, no cluster calls. `Build([]Node)` refuses unknown requirements, cycles, duplicates,
+self-requirements, empty bundles, a node both external and a bundle, and an external node requiring
+a component (the infrastructure never waits for a component). It adds no edges.
+
+```go
+type Node struct { Name string; Requires []string; Bundle, External bool }
+
+func (g *Graph) Install(observed map[string]State) Step   // towards every node Ready
+func (g *Graph) Uninstall(observed map[string]State) Step // towards every component Absent
+
+type Step struct {
+    Create, Update, InProgress, Delete, Waiting, Blocked, Failed, Unknown []string
+    Done bool
+}
+```
+
+The walker keeps no cursor. Each reconcile calls `Status` on every component, takes the external
+nodes' state from the cluster's pipeline, asks the graph for the step, and calls `Create`, `Update`
+or `Delete` on the nodes in it. A restart, an edit or a failure is just a different set of
+observations.
+
+- **Install and update**: a node acts once everything it requires, directly or not, is Ready. If it
+  is Absent it is created; if it is OutOfDate (a new chart or add-on version, an edited object) it is
+  updated. The changed nodes of an upgrade or catalog change therefore go in DAG order, with no
+  separate "change" walk. A Progressing node holds its dependents. A Failed node stops only its own
+  branch.
+- **Uninstall**: a present component is deleted once no present component requires it, directly or
+  through a bundle. So the add-ons go after everything that runs on them. The cluster's pipeline
+  deletes the node group, cluster and network once the walk is done (`Done`).
+- **External nodes** are never in `Create`, `Update` or `Delete`. When they are not Ready (the
+  cluster is still being made, or the node group is upgrading), they and what requires them wait.
+- **Unknown is the zero state.** A node whose status could not be read, or that the caller left out,
+  is `Unknown`, never `Absent`. Nothing that requires it is created, nothing it requires is deleted,
+  and it is neither created nor deleted itself. A `Status` error means `Unknown`.
+- **Failed is not retried by the walk.** A failed create, update or delete is reported in `Failed`
+  and holds its branch. The loop owns the retry, the same for every kind
+  (`backend.Retry`, built):
+  - It keeps a node's failures in the owner's status: attempts, the next retry, give-up and the
+    last error.
+  - It backs off 1m, 2m, 4m… up to the cap (30m), with up to 25% added at random.
+  - It gives up after 5 counted failures in a row. An error an engine wraps as `Transient`
+    (unreachable, throttled) backs off but does not count.
+  - A new spec digest starts over, and `cluster retry` clears it.
+  - `Step.Hold(due)` moves the nodes not due yet from `Create`, `Update` and `Delete` to
+    `BackingOff`.
+
+  These are today's Helm defaults (`--helm-backoff-max`, `--helm-max-failures`).
+- **Gates** (the channel, tier and maintenance window of upgrades, and the platform freeze) stay
+  where they are. They decide when the controller may act; the graph decides in what order.
+
+A property test over random graphs and observations checks that the walk never acts out of order.
+
+### 4.3 Backends and the factory
+
+Where the code goes, following the layering in architecture.md (logic packages make no cluster
+call; engines sit next to the code they wrap):
+
+| Package | What | Calls a cluster |
+|---|---|---|
+| `pkg/dag` | The graph and the walk. **Built.** | No |
+| `pkg/component` (`graph.go`) | Definitions plus `Infrastructure()` to the graph. **Built.** | No |
+| `pkg/component/backend` | The contract only: `Kind`, `Engine`, `Status`, `Backend`, `Registry`, `Factory`. **Built.** | No |
+| `pkg/crossplane/backend` | The engines over the management cluster. `addon` takes the `eks.Addon` rendering and pod identity from `pkg/crossplane/aws`; `crossplane-helm` takes the provider-helm `Release` rendering plus `pkg/helmrel`; `crossplane` goes through `pkg/crossplane/sequence`. | Management |
+| `pkg/kube/apply` | The `apply` engine: server-side apply through the workload kubeconfig. | Workload |
+| `pkg/reconcile/walk` | The loop: Status → `dag.Install`/`Uninstall` → Create/Update/Delete, the per-node retry, and the step in the owner's status. | Through backends |
+
+- **`Registry`**: engines are registered per kind. **`NewFactory(registry, engines, deps)`** builds
+  every kind's backend with the engine that platform config `components.engines` names, or the
+  default. A kind with no such engine is refused at startup.
+- **Contract rules**, enforced by `backendtest` (built): an engine's package calls
+  `backendtest.Run(t, harness)` over its own fake world, and must pass before the walk uses it.
+  - A component never created is Absent.
+  - Create makes it Ready once the world settles, and Create twice is harmless.
+  - A changed component is OutOfDate, Update makes it Ready, and Update twice is harmless.
+  - Delete makes it Absent. Deleting it again, or deleting one never created, is not an error.
+  - On a target the engine cannot reach, Status is Unknown: never Absent, never Ready.
+  - No method changes the component it is given.
+  - Calls for different components may run at the same time.
+
+  `backendtest.Memory` is a reference engine that passes. The suite's own tests check that it
+  catches engines that break each rule, and the walk loop's tests use `Memory` as their fake.
+- **What moves into engines, unchanged**: provider-helm rendering, CRD charts, companions,
+  stuck-release recovery (`crossplane-helm`); the `eks.Addon` rendering, pod identity and hooks
+  (`addon`); the `NodePool` apply (`apply`). The walker knows none of it.
+- **`cloudResources`** (a component's IAM role) stays a definition field that its engine creates
+  before the component and removes after it, as today.
+- **Concurrency comes from the graph.** The walker hands engines every node of the step, which
+  replaces the Helm gate's "one Helm operation per cluster" check.
+
+### 4.4 Safety requirements for the loop and the checks
+
+1. **A removed definition keeps its edges until its uninstall is done** (`pkg/reconcile/walk`). The
+   in-use finalizer already keeps the object; the loop builds the graph from every definition the
+   cluster has or still has installed, so a removed one is uninstalled in DAG order.
+2. **Components are anchored to the infrastructure** (`controller --check` and the `Valid`
+   condition). Every add-on requires `system-nodes`, so none is created before the node group. A
+   definition cannot use an infrastructure node's name; `Build` already refuses that as a duplicate.
+
+### 4.5 Multi-cloud
+
+The components are cloud-neutral: `helm` and `manifests` do not name a cloud, and `provider:` on a
+definition selects which clusters get it. A new cloud brings its own infrastructure pipeline, which
+makes the `cluster` and `system-nodes` nodes, and its add-on engine if it has an add-on API.
+
+### 4.6 Add-ons and the tenant API
+
+The five default add-ons become Platform components and the seven optional ones Tenant components.
+`Cluster.spec.aws.addons` stays the tenant's input: naming an optional add-on there enables it, a
+version pins it, and its configuration is merged under the locked one. The CLI, console and update
+masks do not change.
+
+### 4.7 Deletion
+
+| Today | With the DAG |
+|---|---|
+| 1. Load balancers (workload API) | Stays first: they are not components, workloads made them. |
+| 2–5. Tenant components, platform components, Karpenter pools, Karpenter (and the cloud sweep right after) | The reverse walk. Pools go before `karpenter`, which they require; the `apply` engine's `Delete` waits until their nodes are gone. |
+| 6. Add-ons | The reverse walk: they go after everything that requires the `addons` bundle. |
+| 7. Node group, cluster, network | Stays with the cluster's pipeline, once the walk is `Done`. |
+
+The rules for an unreachable cluster (let Releases go without an uninstall) stay a backend matter.
+When the target is unreachable, `Delete` orphans; the walker does not change.
+
+## 5. Migration
+
+Each phase is one change on `main` that keeps behaviour, with the existing tests green. Pure packages
+come first and the controller last.
+
+1. **Built (uncommitted):**
+   - `pkg/dag`: the graph, validation, Install/Uninstall and external nodes.
+   - `pkg/component.Graph` and `Infrastructure()`, with a test that the shipped catalog is a graph.
+   - `pkg/component/backend`: Backend, Registry, Factory.
+2. **Built:** per-node retry state (`backend.Retry`, `Step.Hold`) and **`backendtest`**, the
+   conformance suite every engine passes, with the `Memory` reference engine.
+3. **`pkg/crossplane/backend`: the `crossplane-helm` engine**, wrapping today's rendering and
+   readiness (moved, not rewritten), plus **`pkg/reconcile/walk`**. The engine keeps `helmrel`'s
+   Release pause and error classes, wraps transient and chart errors as `Transient`, and leaves
+   counting and give-up to `backend.Retry`. `helmrel.Delay` folds into it.
+4. **The walker drives Helm components.** `helm_gate.go` ordering, `platform_pool_gate.go`, the phase
+   inference and `sequence` go.
+5. **Add-ons as components**: the add-on engine, the definitions from `addons.yaml`, the `addons`
+   bundle. The `eks.Addon` objects keep their names.
+6. **The platform pool as `manifests`**: the `apply` engine in `pkg/kube/apply`.
+7. **Uninstall by the reverse walk**; deletion stages 2 to 6 fold into it. Requires §4.4 (1).
+8. **Updates through the walk**: release moves, catalog changes and upgrades mark nodes OutOfDate.
+   `MoveOrder`, `catalogOrder` and `definitionOrder` go.
+
+## 6. Alternatives considered
+
+- **Keep `sequence` beside `requires`.** Two orderings is today's problem.
+- **Built-in roots with implicit edges** (every add-on silently requiring the nodes). That puts order
+  back into code. The external nodes are named, and every edge to them is in YAML.
+- **The infrastructure as `crossplane` components too.** Considered (2026-12-28) and left out. It
+  needs templating for repeated objects, outputs between nodes and import adoption in YAML, or
+  Crossplane Compositions per cloud, all to replace a tested pipeline. Revisit when a second cloud's
+  infrastructure is built.
+- **Argo CD now.** Out of scope by decision (2026-12-28); the factory keeps the door open.
+
+## 7. Open questions
+
+1. Should there be a per-cluster limit on the step's size? None for now (about 15 components).
+2. Should `system-nodes` going OutOfDate (a node group upgrade) hold component updates? With the
+   walk as designed it does, since dependents wait for Ready. That matches today's upgrade phase
+   order.

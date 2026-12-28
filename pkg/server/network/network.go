@@ -62,7 +62,8 @@ func (s *NetworkService) logger() *slog.Logger {
 // CreateNetwork stores the network with its resolved layout (defaults
 // filled in), PROVISIONING. Its managed resources are created by the
 // reconciler; a failure there is the network's status. A retry with the
-// same request_id returns the network created by the first call.
+// same request_id returns the network created by the first call; the
+// request_id of another request (an import, another payload) is refused.
 func (s *NetworkService) CreateNetwork(ctx context.Context, req *cloudv1.CreateNetworkRequest) (*cloudv1.CreateNetworkResponse, error) {
 	if err := service.Validate(req); err != nil {
 		return nil, service.ToConnect(err)
@@ -73,6 +74,9 @@ func (s *NetworkService) CreateNetwork(ctx context.Context, req *cloudv1.CreateN
 		}
 		row, err := s.deps.Store.Networks().GetByCreateRequest(ctx, req.GetTenantId(), id)
 		if err == nil {
+			if !createMatches(row, req) {
+				return nil, requestIDReused(id)
+			}
 			n, err := s.stored(ctx, row)
 			return &cloudv1.CreateNetworkResponse{Network: n}, service.ToConnect(err)
 		}

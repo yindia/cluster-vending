@@ -43,6 +43,9 @@ func (s *NetworkService) ImportNetwork(ctx context.Context, req *cloudv1.ImportN
 	}
 	if id := req.GetRequestId(); id != "" {
 		if row, err := s.deps.Store.Networks().GetByCreateRequest(ctx, req.GetTenantId(), id); err == nil {
+			if !importMatches(row, req) {
+				return nil, requestIDReused(id)
+			}
 			n, err := s.stored(ctx, row)
 			return &cloudv1.ImportNetworkResponse{Network: n}, service.ToConnect(err)
 		} else if !errors.Is(err, repository.ErrNotFound) {

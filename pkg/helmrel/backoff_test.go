@@ -1,6 +1,7 @@
 package helmrel_test
 
 import (
+	"math"
 	"testing"
 	"time"
 
@@ -46,5 +47,25 @@ func TestDelayJitterStaysWithinABandAndUnderTheCap(t *testing.T) {
 func TestDelayCapBelowOneMinute(t *testing.T) {
 	if got := helmrel.Delay(1, 10*time.Second, 0.5); got != 10*time.Second {
 		t.Errorf("%s", got)
+	}
+}
+
+func TestDelayNeverOverflows(t *testing.T) {
+	max := 30 * time.Minute
+	for _, j := range []float64{0, 0.5, 1} {
+		for attempt := 1; attempt <= 100; attempt++ {
+			if got := helmrel.Delay(attempt, max, j); got <= 0 || got > max {
+				t.Errorf("attempt %d, jitter %v: %s outside (0, %s]", attempt, j, got, max)
+			}
+		}
+	}
+	huge := time.Duration(math.MaxInt64)
+	for _, attempt := range []int{28, 29, 30, 31, 64} {
+		if got := helmrel.Delay(attempt, huge, 1); got <= 0 {
+			t.Errorf("attempt %d with no real cap: %s", attempt, got)
+		}
+	}
+	if got := helmrel.Delay(3, max, 0.5); got != 4*time.Minute+30*time.Second {
+		t.Errorf("attempt 3, jitter 0.5: %s", got)
 	}
 }

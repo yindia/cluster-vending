@@ -25,12 +25,18 @@ func Delay(attempt int, max time.Duration, jitter float64) time.Duration {
 	if attempt < 1 {
 		attempt = 1
 	}
-	d := max
-	if attempt <= 30 { // beyond that the delay is far past any cap
-		d = time.Duration(float64(firstDelay) * math.Pow(2, float64(attempt-1)))
+	// Work in float64 and cap before converting: a large attempt would
+	// overflow a Duration and come out negative.
+	d := capped(float64(firstDelay)*math.Pow(2, float64(attempt-1)), max)
+	return capped(float64(d)*(1+jitterShare*min(max1(jitter), 1)), max)
+}
+
+// capped is f as a Duration, at most max.
+func capped(f float64, max time.Duration) time.Duration {
+	if f >= float64(max) {
+		return max
 	}
-	d += time.Duration(float64(d) * jitterShare * min(max1(jitter), 1))
-	return min(d, max)
+	return min(time.Duration(f), max)
 }
 
 func max1(f float64) float64 {

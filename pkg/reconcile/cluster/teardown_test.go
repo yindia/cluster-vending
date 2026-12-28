@@ -208,3 +208,36 @@ func TestTeardownRunsOnce(t *testing.T) {
 		t.Fatalf("without Teardowns: done %v err %v", done, err)
 	}
 }
+
+// The later stages skip their wait for the API only when the teardown gave
+// up on it: skipped, or timed out on an API that never answered; not when
+// it timed out on load balancers while the API answered.
+func TestTeardownGaveUpOnAPI(t *testing.T) {
+	start := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
+	started := &cloudv1.ClusterTeardown{StartTime: timestamppb.New(start)}
+	now = func() time.Time { return start.Add(16 * time.Minute) }
+	t.Cleanup(func() { now = time.Now })
+	tests := []struct {
+		name string
+		f    *fakeTeardowns
+		skip string
+		want bool
+	}{
+		{name: "timed out on a load balancer", want: false,
+			f: &fakeTeardowns{stuck: true, objs: []reconcile.WorkloadObject{obj(reconcile.KindService, "web", "shop", true)}}},
+		{name: "timed out on an API that never answered", f: &fakeTeardowns{err: errors.New("connection refused")}, want: true},
+		{name: "skipped", f: &fakeTeardowns{}, skip: "the deletion is forced", want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, td, _ := pass(t, New(reconcile.Deps{Teardowns: tt.f}), &model.Cluster{}, started, tt.skip)
+
+			if got := gaveUpOnAPI(td); got != tt.want {
+				t.Errorf("gaveUpOnAPI = %v, want %v (%v: %q)", got, tt.want, td.GetResult(), td.GetMessage())
+			}
+		})
+	}
+	if gaveUpOnAPI(nil) {
+		t.Error("no teardown recorded: gaveUpOnAPI = true")
+	}
+}

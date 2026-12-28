@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/yindia/cluster-vending/pkg/database/model"
-	cloudv1 "github.com/yindia/cluster-vending/pkg/gen/go/cloud/v1"
 	"github.com/yindia/cluster-vending/pkg/kube"
 	"github.com/yindia/cluster-vending/pkg/reconcile"
 )
@@ -93,14 +92,14 @@ func (s *Reconciler) probeAPI(ctx context.Context, row *model.Cluster) string {
 // API is down are to be let go now, and how long they are waited for
 // otherwise: at once when the cause does not change with time (structural:
 // forced, no kubeconfig, an EKS cluster that does not answer) or when the
-// teardown stage already waited the teardown timeout and gave up; else
+// teardown stage already gave up on the API (gaveUpOnAPI: skipped, or it
+// waited the teardown timeout for an API that never answered); else
 // after the teardown timeout from the first pass that found the API down.
 func (s *Reconciler) releaseDue(row *model.Cluster, structural bool) (bool, time.Duration) {
 	if structural {
 		return true, 0
 	}
-	if result := storedStatus(row).GetTeardown().GetResult(); result == cloudv1.ClusterTeardownResult_CLUSTER_TEARDOWN_RESULT_TIMED_OUT ||
-		result == cloudv1.ClusterTeardownResult_CLUSTER_TEARDOWN_RESULT_SKIPPED {
+	if gaveUpOnAPI(storedStatus(row).GetTeardown()) {
 		return true, 0
 	}
 	at := now()

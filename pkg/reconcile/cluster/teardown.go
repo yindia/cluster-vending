@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -81,7 +82,7 @@ func (s *Reconciler) runTeardown(ctx context.Context, row *model.Cluster, prev *
 		s.logger().WarnContext(ctx, "teardown", "cluster_id", row.ID, "error", err)
 		return false
 	case err != nil:
-		return s.timedOut(ctx, t, at, "the cluster's API could not be reached: "+err.Error(), nil)
+		return s.timedOut(ctx, t, at, apiUnreached+err.Error(), nil)
 	case step.finished():
 		t.FinishTime, t.Result = timestamppb.New(at), cloudv1.ClusterTeardownResult_CLUSTER_TEARDOWN_RESULT_FINISHED
 		reconcile.AddNote(ctx, reconcile.Normal(reconcile.ReasonTeardownFinished,
@@ -114,6 +115,25 @@ func (s *Reconciler) stepTeardown(ctx context.Context, row *model.Cluster, stage
 		s.logger().InfoContext(ctx, "teardown: deleting", "cluster_id", row.ID, "object", o.Ref())
 	}
 	return step, nil
+}
+
+// apiUnreached starts what a teardown that timed out because the cluster's
+// API never answered says (its message): the deletion's later stages need
+// not wait for that API again (gaveUpOnAPI).
+const apiUnreached = "the cluster's API could not be reached: "
+
+// gaveUpOnAPI reports whether the teardown stage already gave up on the
+// cluster's API: it was skipped, or it timed out because the API never
+// answered (apiUnreached). A teardown that timed out on load balancers that
+// were slow to go, while the API answered, did not.
+func gaveUpOnAPI(t *cloudv1.ClusterTeardown) bool {
+	switch t.GetResult() {
+	case cloudv1.ClusterTeardownResult_CLUSTER_TEARDOWN_RESULT_SKIPPED:
+		return true
+	case cloudv1.ClusterTeardownResult_CLUSTER_TEARDOWN_RESULT_TIMED_OUT:
+		return strings.Contains(t.GetMessage(), "("+apiUnreached)
+	}
+	return false
 }
 
 // timedOut ends the teardown after its timeout: the deletion goes on, and

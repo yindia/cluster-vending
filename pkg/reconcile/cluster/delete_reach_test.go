@@ -18,6 +18,7 @@ import (
 
 	awscloud "github.com/yindia/cluster-vending/pkg/cloud/aws"
 	crossplaneaws "github.com/yindia/cluster-vending/pkg/crossplane/aws"
+	cloudv1 "github.com/yindia/cluster-vending/pkg/gen/go/cloud/v1"
 	"github.com/yindia/cluster-vending/pkg/reconcile"
 )
 
@@ -280,4 +281,35 @@ func TestDeletionGoesOnWhenInstanceProfilesCannotBeRead(t *testing.T) {
 	d.run(80)
 
 	require.True(t, d.gone(), "log %v", d.log)
+}
+
+// A teardown that timed out on slow load balancers while the API answered
+// did not give up on the API: an API that goes down after it is waited for
+// the teardown timeout from when it was first seen down, as after a
+// finished teardown; then the Releases go.
+func TestDeletionWaitsAfterATeardownThatTimedOutOnLoadBalancers(t *testing.T) {
+	clock := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
+	now = func() time.Time { return clock }
+	t.Cleanup(func() { now = time.Now })
+	d := newDelOrder(t)
+	d.relaxed = true
+	d.td.stuck = true
+	require.Contains(t, d.pass(), "load balancers")
+	clock = clock.Add(16 * time.Minute)
+	d.pass()
+	td := storedStatus(d.cluster(t)).GetTeardown()
+	require.Equal(t, cloudv1.ClusterTeardownResult_CLUSTER_TEARDOWN_RESULT_TIMED_OUT, td.GetResult(), td.GetMessage())
+	d.td.stuck = false
+	for msg := ""; !strings.Contains(msg, "stage 3 of 7"); msg = d.pass() {
+	}
+	d.holdReleases(200)
+	d.td.err = errors.New("connection refused")
+
+	msg := d.pass()
+
+	require.Contains(t, msg, "let go without an uninstall in 15m0s")
+	require.Zero(t, d.letGo(), "not before the timeout from the first failed probe")
+	clock = clock.Add(16 * time.Minute)
+	d.pass()
+	require.Positive(t, d.letGo(), "after the timeout")
 }

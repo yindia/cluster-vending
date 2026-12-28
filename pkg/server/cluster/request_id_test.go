@@ -80,3 +80,47 @@ func TestRequestIDReuseWithAnotherPayloadIsRejectedAndSamePayloadReturnsTheClust
 	_, err = w.svc.ImportCluster(t.Context(), importRequest(w, "other-name", rid2))
 	wantRejectedReuse(t, err)
 }
+
+// An update of the display name keeps the generation but rewrites the
+// stored input: a retry of the create (or the import) is still the same
+// request.
+func TestRequestIDRetryAfterAMetadataUpdateReturnsTheCluster(t *testing.T) {
+	w := importWorld(t, terraformCluster())
+	ctx := t.Context()
+	create := createRequest(w, "managed-one")
+	create.RequestId = uuid.NewString()
+	created, err := w.svc.CreateCluster(ctx, create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := createRequest(w, "managed-one")
+	other.RequestId, other.Cluster.DisplayName = create.GetRequestId(), "Other"
+	_, err = w.svc.CreateCluster(ctx, other)
+	wantRejectedReuse(t, err) // unedited: the payload is compared
+	if _, err := w.svc.UpdateCluster(ctx, &cloudv1.UpdateClusterRequest{TenantId: worldTenant,
+		Cluster: &cloudv1.Cluster{Id: created.GetCluster().GetId(), DisplayName: "Renamed"}, UpdateMask: mask("display_name")}); err != nil {
+		t.Fatal(err)
+	}
+	again, err := w.svc.CreateCluster(ctx, create)
+	if err != nil || again.GetCluster().GetId() != created.GetCluster().GetId() {
+		t.Fatalf("create retry after a display name update = %v, want the cluster", err)
+	}
+
+	imp := importRequest(w, "tf", uuid.NewString())
+	stored, err := w.svc.ImportCluster(ctx, imp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := stored.GetCluster().GetId()
+	reconcile(t, w, id)
+	observeAll(t, w, id)
+	takeOver(t, w, id)
+	if _, err := w.svc.UpdateCluster(ctx, &cloudv1.UpdateClusterRequest{TenantId: worldTenant,
+		Cluster: &cloudv1.Cluster{Id: id, DisplayName: "Renamed"}, UpdateMask: mask("display_name")}); err != nil {
+		t.Fatal(err)
+	}
+	back, err := w.svc.ImportCluster(ctx, imp)
+	if err != nil || back.GetCluster().GetId() != id {
+		t.Fatalf("import retry after a display name update = %v, want the cluster", err)
+	}
+}

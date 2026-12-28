@@ -68,6 +68,14 @@ func (s *ClusterService) requestWinner(ctx context.Context, row *model.Cluster, 
 	return won, nil
 }
 
+// updatedSince reports whether row was updated after it was stored: any
+// Update gives it a new UpdatedAt (Record, the controller's progress, does
+// not), also one that changes only the display name or labels and keeps
+// the generation. The stored input is then no longer the request as sent.
+func updatedSince(row *model.Cluster) bool {
+	return row.Generation > 1 || row.UpdatedAt.After(row.CreatedAt)
+}
+
 // createMatches reports whether row, found by the request ID of req, is the
 // cluster that very create stored: not an import, same name and network and,
 // while the stored input is still as sent (no update since), the same payload.
@@ -76,7 +84,7 @@ func createMatches(row *model.Cluster, req *cloudv1.CreateClusterRequest) bool {
 	if row.Imported || row.Name != in.GetName() || row.NetworkID != in.GetSpec().GetNetwork().GetNetworkId() {
 		return false
 	}
-	if row.Generation > 1 || len(row.Input) == 0 {
+	if updatedSince(row) || len(row.Input) == 0 {
 		return true // edited since: only the immutable identity is comparable
 	}
 	stored := &cloudv1.Cluster{}
@@ -87,10 +95,13 @@ func createMatches(row *model.Cluster, req *cloudv1.CreateClusterRequest) bool {
 }
 
 // importMatches is createMatches for ImportCluster: the stored input of an
-// import is its request.
+// import is its request until an update (after a takeover) rewrites it.
 func importMatches(row *model.Cluster, req *cloudv1.ImportClusterRequest) bool {
 	if !row.Imported || row.Name != req.GetName() || row.NetworkID != req.GetNetworkId() {
 		return false
+	}
+	if updatedSince(row) || len(row.Input) == 0 {
+		return true
 	}
 	stored := &cloudv1.ImportClusterRequest{}
 	if err := reconcilecluster.Lenient.Unmarshal(row.Input, stored); err != nil {

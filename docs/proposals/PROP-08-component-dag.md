@@ -239,6 +239,8 @@ call; engines sit next to the code they wrap):
   - On a target the engine cannot reach, Status is Unknown: never Absent, never Ready.
   - No method changes the component it is given.
   - Calls for different components may run at the same time.
+  - Update of a Failed component tries again, even with the same spec, because that is how the
+    walk retries.
 
   `backendtest.Memory` is a reference engine that passes. The suite's own tests check that it
   catches engines that break each rule, and the walk loop's tests use `Memory` as their fake.
@@ -289,17 +291,27 @@ When the target is unreachable, `Delete` orphans; the walker does not change.
 Each phase is one change on `main` that keeps behaviour, with the existing tests green. Pure packages
 come first and the controller last.
 
-1. **Built (uncommitted):**
+1. **Built:**
    - `pkg/dag`: the graph, validation, Install/Uninstall and external nodes.
    - `pkg/component.Graph` and `Infrastructure()`, with a test that the shipped catalog is a graph.
    - `pkg/component/backend`: Backend, Registry, Factory.
 2. **Built:** per-node retry state (`backend.Retry`, `Step.Hold`) and **`backendtest`**, the
    conformance suite every engine passes, with the `Memory` reference engine.
-3. **`pkg/crossplane/backend`: the `crossplane-helm` engine**, wrapping today's rendering and
-   readiness (moved, not rewritten), plus **`pkg/reconcile/walk`**. The engine keeps `helmrel`'s
-   Release pause and error classes, wraps transient and chart errors as `Transient`, and leaves
-   counting and give-up to `backend.Retry`. `helmrel.Delay` folds into it.
-4. **The walker drives Helm components.** `helm_gate.go` ordering, `platform_pool_gate.go`, the phase
+3. **Built:** `pkg/reconcile/walk` (one pass: mixed install and removal, retries, `RequeueAfter`)
+   and the `crossplane-helm` engine in `pkg/crossplane/backend`. The engine renders through
+   `PlatformPlan.ComponentReleases` (golden-tested identical to `PlatformSet`), chains the CRDs
+   Release before the chart, and retries a failed Release with today's `retried-at` nudge.
+   Transient and chart errors are `Transient`.
+4. **The walker drives Helm components.** Before the switch, these move out of
+   `pkg/reconcile/cluster`:
+   - writing the rollout mark, which the engine only reads;
+   - lifting the platform's own pause and backoff annotations, which `backend.Retry` replaces;
+   - stuck-release recovery and failed-hook cleanup, which run before a retry nudge;
+   - the component IAM (`cloudResources`) and its Usages;
+   - one copy of the Release-detail and workload readers. They now exist twice; the reconciler
+     should use the engine's.
+
+   Then the walk replaces the gate: `helm_gate.go` ordering, `platform_pool_gate.go`, the phase
    inference and `sequence` go.
 5. **Add-ons as components**: the add-on engine, the definitions from `addons.yaml`, the `addons`
    bundle. The `eks.Addon` objects keep their names.

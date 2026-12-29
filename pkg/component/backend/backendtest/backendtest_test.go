@@ -29,8 +29,14 @@ func harness(wrap func(*Memory) backend.Backend) Harness {
 			c.Values = map[string]any{"replicas": int64(3)}
 			return c
 		},
+		Fail: func(_ context.Context, e Env, t backend.Target, c backend.Component) error {
+			e.Backend.(interface{ memory() *Memory }).memory().Fail(t, c)
+			return nil
+		},
 	}
 }
+
+func (m *Memory) memory() *Memory { return m }
 
 // The reference engine meets the contract.
 func TestMemoryConforms(t *testing.T) {
@@ -66,6 +72,15 @@ func (b broken) Create(ctx context.Context, t backend.Target, c backend.Componen
 	return b.Memory.Create(ctx, t, c)
 }
 
+func (b broken) Update(ctx context.Context, t backend.Target, c backend.Component) error {
+	if b.rule == "update ignores failed" {
+		if s, _ := b.Memory.Status(ctx, t, c); s.State == dag.Failed {
+			return nil // takes the same spec for "nothing to do"
+		}
+	}
+	return b.Memory.Update(ctx, t, c)
+}
+
 func (b broken) Delete(ctx context.Context, t backend.Target, c backend.Component) error {
 	if b.rule == "delete of absent fails" {
 		if s, _ := b.Memory.Status(ctx, t, c); s.State == dag.Absent {
@@ -83,6 +98,7 @@ func TestCheckCatchesBrokenEngines(t *testing.T) {
 		"delete of absent fails":  "delete of an absent component: not found",
 		"changes its input":       "inputs: Create changed the component",
 		"never out of date":       "update: a changed component is Ready, want OutOfDate",
+		"update ignores failed":   "retry after failed: Status is Failed after Update of the Failed component and Settle, want Ready",
 	} {
 		t.Run(rule, func(t *testing.T) {
 			problems := Check(context.Background(), harness(func(m *Memory) backend.Backend { return broken{m, rule} }))

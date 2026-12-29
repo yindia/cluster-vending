@@ -14,6 +14,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -71,11 +72,18 @@ type Status struct {
 // Target is the cluster a component is on.
 type Target struct {
 	TenantID, ClusterID string
+	// Prefix is the cluster's object-name prefix in the management cluster
+	// (crossplaneaws.ClusterPrefix): what the names of its Crossplane
+	// objects (a Helm Release, the Helm ProviderConfig) start with.
+	Prefix string
 	// Namespace is the tenant's namespace in the management cluster, where
 	// the cluster's Crossplane objects are.
 	Namespace string
 	// Workload is a client of the workload cluster; nil while its API
-	// cannot be reached (a kind that needs it is then Progressing).
+	// cannot be reached or none is set up. An engine that cannot judge a
+	// component without it (manifests) reports Unknown; one that can from
+	// the management cluster alone judges with what it has (helm: a
+	// deployed Release is Ready, its workloads are checked when it is set).
 	Workload client.Client
 }
 
@@ -97,6 +105,40 @@ type Component struct {
 	Values map[string]any
 	// Objects are the objects (crossplane, manifests).
 	Objects []*unstructured.Unstructured
+	// Helm is where a helm component's charts come from; nil for the
+	// other kinds.
+	Helm *HelmSpec
+}
+
+// HelmSpec is a helm component's charts. The main chart is installed as
+// the Helm release Name, at Version, with Values.
+type HelmSpec struct {
+	Chart HelmChart
+	// CRDs, when set, is a chart of the main chart's CustomResourceDefinitions,
+	// installed before it at the same version and without values; the main
+	// chart then skips its own crds/ directory.
+	CRDs *HelmChart
+	// Companions are installed after the main chart, in order.
+	Companions []HelmCompanion
+	// Timeout is how long each chart's workloads may take to roll out once
+	// Helm deployed it; 0 is the engine's default.
+	Timeout time.Duration
+}
+
+// HelmChart is where a chart comes from.
+type HelmChart struct {
+	// Repository is an https:// repository URL or an oci:// registry path.
+	Repository, Name                 string
+	InsecureSkipTLSVerify, PlainHTTP bool
+}
+
+// HelmCompanion is a chart installed after a component's main chart, as
+// the Helm release Name, with its own version and values.
+type HelmCompanion struct {
+	Name    string
+	Chart   HelmChart
+	Version string
+	Values  map[string]any
 }
 
 // Backend is what one engine does to a kind's components. Every method is

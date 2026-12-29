@@ -12,6 +12,8 @@
 //   - On a target the engine cannot reach, Status is Unknown: never Absent, never Ready.
 //   - No method changes the component it is given.
 //   - Calls for different components may run at the same time.
+//   - Update of a Failed component tries again, even with the same spec:
+//     it is how the walk retries (checked when the harness can fail one).
 package backendtest
 
 import (
@@ -48,6 +50,9 @@ type Harness struct {
 	Component func(name string) backend.Component
 	// Change is c with another spec (a new version, other values).
 	Change func(c backend.Component) backend.Component
+	// Fail makes the world report c Failed on t, as a release that did not
+	// come (optional: without it the retry check is skipped).
+	Fail func(ctx context.Context, e Env, t backend.Target, c backend.Component) error
 }
 
 type check struct {
@@ -65,6 +70,7 @@ var checks = []check{
 	{"unreachable", unreachable},
 	{"inputs", inputs},
 	{"concurrent", concurrent},
+	{"retry after failed", retryAfterFailed},
 }
 
 // Run runs every check as a subtest of t.
@@ -251,6 +257,31 @@ func concurrent(ctx context.Context, e Env, h Harness) error {
 		}
 	}
 	return nil
+}
+
+// retryAfterFailed: Update of a Failed component with the same spec tries
+// again, so the walk's retry is not a no-op.
+func retryAfterFailed(ctx context.Context, e Env, h Harness) error {
+	if h.Fail == nil {
+		return nil
+	}
+	c := h.Component("a")
+	if err := createReady(ctx, e, h, c); err != nil {
+		return fmt.Errorf("create: %w", err)
+	}
+	if err := h.Fail(ctx, e, h.Target, c); err != nil {
+		return fmt.Errorf("fail: %w", err)
+	}
+	if err := want(ctx, e, h.Target, c, dag.Failed, "after Fail"); err != nil {
+		return err
+	}
+	if err := e.Backend.Update(ctx, h.Target, c); err != nil {
+		return err
+	}
+	if err := settle(ctx, e); err != nil {
+		return fmt.Errorf("settle: %w", err)
+	}
+	return want(ctx, e, h.Target, c, dag.Ready, "after Update of the Failed component and Settle")
 }
 
 // clone is a deep copy of c.

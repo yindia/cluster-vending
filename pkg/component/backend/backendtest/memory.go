@@ -89,8 +89,8 @@ func (m *Memory) apply(t backend.Target, c backend.Component) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	s := spec(c)
-	if it, ok := m.items[key(t, c)]; ok && it.spec == s && !it.deleting {
-		return nil
+	if it, ok := m.items[key(t, c)]; ok && it.spec == s && !it.deleting && it.state != dag.Failed {
+		return nil // the same spec, settled or settling: nothing to do
 	}
 	m.items[key(t, c)] = &item{spec: s, state: dag.Progressing}
 	return nil
@@ -110,7 +110,7 @@ func (m *Memory) Delete(_ context.Context, t backend.Target, c backend.Component
 }
 
 // Settle finishes everything in progress: applied components become Ready,
-// deleted ones go.
+// deleted ones go. A Failed one stays Failed until it is applied again.
 func (m *Memory) Settle(context.Context) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -119,7 +119,9 @@ func (m *Memory) Settle(context.Context) error {
 			delete(m.items, k)
 			continue
 		}
-		it.state = dag.Ready
+		if it.state != dag.Failed {
+			it.state = dag.Ready
+		}
 	}
 	return nil
 }

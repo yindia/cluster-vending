@@ -54,6 +54,10 @@ const (
 	// (docs/architecture.md#helm-operations), and the platform's backoff
 	// (helmrel.Step) retries what fails, a new digest starting over.
 	helmRollbackLimit = 3
+	// HelmRollbackLimit is helmRollbackLimit, for readers of a Release:
+	// once its status.failed reaches it, provider-helm has given up its
+	// own retries.
+	HelmRollbackLimit = helmRollbackLimit
 	// DefaultHelmTimeout is how long a chart's workloads may take to
 	// become available after Helm deployed it when the definition sets no
 	// install.timeout. The platform judges it (helm wait is off); the
@@ -181,6 +185,18 @@ func (c PlatformComponentPlan) releases() []HelmReleasePlan {
 	}
 	out = append(out, c.Main)
 	return append(out, c.Companions...)
+}
+
+// ComponentReleases are the component's Release objects, in install order,
+// exactly as PlatformSet renders them (the CRD chart, the main chart, the
+// companions), without what orders them.
+func (p PlatformPlan) ComponentReleases(c PlatformComponentPlan) []*unstructured.Unstructured {
+	releases := c.releases()
+	out := make([]*unstructured.Unstructured, 0, len(releases))
+	for _, r := range releases {
+		out = append(out, p.helmRelease(c.Name, c.Namespace, r))
+	}
+	return out
 }
 
 // ReleaseObjectNames are the names of the component's Release objects, in

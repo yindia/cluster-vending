@@ -71,6 +71,9 @@ func TestShippedCatalogIsAGraph(t *testing.T) {
 	if reaches(g, "karpenter", component.PlatformPool) {
 		t.Error("karpenter requires the platform pool, which it makes")
 	}
+	if !slices.Contains(g.Requires(component.PlatformPool), "karpenter") {
+		t.Errorf("the platform pool requires %v, want karpenter, which launches its nodes", g.Requires(component.PlatformPool))
+	}
 	// istio-ingress-gateway needs istiod and the load balancer controller:
 	// it is the last of what it needs.
 	if gw, lb := slices.Index(order, "istio-ingress-gateway"), slices.Index(order, "aws-load-balancer-controller"); gw < lb {

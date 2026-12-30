@@ -5,6 +5,8 @@ import (
 	"maps"
 	"slices"
 
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	contract "github.com/yindia/cluster-vending/pkg/component/backend"
@@ -14,35 +16,36 @@ import (
 )
 
 // labelInventory is a component's objects as the management cluster has
-// them: its Release objects, found by the component's labels. The objects
-// remember themselves (each is written with the labels), so Add and Remove
-// have nothing to keep.
+// them: its Release objects, found by the component's labels, and its
+// Usages, found by their user (helm_usages.go). The objects remember
+// themselves, so Add and Remove have nothing to keep.
 type labelInventory struct {
-	h         *Helm
-	target    contract.Target
-	component string
+	target   contract.Target
+	releases map[string]*unstructured.Unstructured
+	usages   map[string]*unstructured.Unstructured
 }
 
-func (h *Helm) inventory(t contract.Target, component string) sequence.Inventory {
-	return labelInventory{h: h, target: t, component: component}
+func (h *Helm) inventory(t contract.Target, releases, usages map[string]*unstructured.Unstructured) sequence.Inventory {
+	return labelInventory{target: t, releases: releases, usages: usages}
 }
 
-// List implements sequence.Inventory, by object name.
-func (l labelInventory) List(ctx context.Context) ([]sequence.Entry, error) {
-	live, err := l.h.list(ctx, l.target, l.component)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]sequence.Entry, 0, len(live))
-	for _, name := range slices.Sorted(maps.Keys(live)) {
+// List implements sequence.Inventory: the Releases, then the Usages, by
+// object name.
+func (l labelInventory) List(context.Context) ([]sequence.Entry, error) {
+	out := make([]sequence.Entry, 0, len(l.releases)+len(l.usages))
+	for _, name := range slices.Sorted(maps.Keys(l.releases)) {
 		out = append(out, sequence.Entry{Ref: managed.Ref{APIVersion: crossplaneaws.HelmReleaseGVK.GroupVersion().String(),
 			Kind: crossplaneaws.HelmReleaseGVK.Kind, Namespace: l.target.Namespace, Name: name}})
+	}
+	for _, name := range slices.Sorted(maps.Keys(l.usages)) {
+		out = append(out, sequence.Entry{Ref: refOf(l.usages[name])})
 	}
 	return out, nil
 }
 
-// Add implements sequence.Inventory: a Release carries its labels.
+// Add implements sequence.Inventory: a Release carries its labels, a
+// Usage names its user.
 func (labelInventory) Add(context.Context, []client.Object) error { return nil }
 
-// Remove implements sequence.Inventory: a deleted Release is not listed.
+// Remove implements sequence.Inventory: a deleted object is not listed.
 func (labelInventory) Remove(context.Context, sequence.Entry) error { return nil }

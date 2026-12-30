@@ -24,7 +24,10 @@ const (
 	// then, so a component on it says requires: [platform-pool] (until the
 	// pool is a component of its own, PROP-08 step 6). Not [karpenter, ...]
 	// yet: the old install path reads component edges, and would leave the
-	// component out whenever Karpenter is.
+	// component out whenever Karpenter is. In the graph the pool requires
+	// the NodeProvisioner (Graph adds the edge from the definition's role):
+	// what runs on the pool waits for Karpenter through it, and Karpenter
+	// is removed only once the pool is gone.
 	PlatformPool = "platform-pool"
 )
 
@@ -83,9 +86,15 @@ func CloudResourcesOwner(name string) (string, bool) {
 // requires its members (it is Ready once they are). The caller passes every
 // definition the cluster has or still has installed, so one being removed
 // keeps its edges until its uninstall is done.
+//
+// The external platform-pool, when given, requires the NodeProvisioner of
+// defs (RoleOf; every one there is, should a catalog the check refuses have
+// several): Karpenter launches the pool's nodes. No edge when defs has
+// none: the catalog check refuses such a catalog, and a graph of part of
+// it (the shadow's comparable set) invents no node.
 func Graph(defs []Definition, external ...dag.Node) (*dag.Graph, error) {
 	nodes := make([]dag.Node, 0, len(defs)+len(external))
-	nodes = append(nodes, external...)
+	nodes = append(nodes, withNodeProvisioner(external, defs)...)
 	for _, d := range defs {
 		requires := slices.Concat(d.Requires, d.RequiresInfrastructure, d.Includes)
 		if d.CloudResources.IAMRole != nil && !d.IsBundle() {
@@ -96,4 +105,23 @@ func Graph(defs []Definition, external ...dag.Node) (*dag.Graph, error) {
 		nodes = append(nodes, dag.Node{Name: d.Name, Requires: requires, Bundle: d.IsBundle()})
 	}
 	return dag.Build(nodes)
+}
+
+// withNodeProvisioner is external with the platform pool requiring the
+// NodeProvisioners of defs, as a copy.
+func withNodeProvisioner(external []dag.Node, defs []Definition) []dag.Node {
+	var provisioners []string
+	for _, d := range WithRole(defs, RoleNodeProvisioner, "") {
+		if !d.IsBundle() {
+			provisioners = append(provisioners, d.Name)
+		}
+	}
+	out := make([]dag.Node, len(external))
+	for i, n := range external {
+		if n.Name == PlatformPool && n.External && len(provisioners) > 0 {
+			n.Requires = slices.Concat(n.Requires, provisioners)
+		}
+		out[i] = n
+	}
+	return out
 }

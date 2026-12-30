@@ -192,7 +192,24 @@ func TestCheckRules(t *testing.T) {
 		{"karpenter after the pool", func(s *catalog.Set) { s.Definitions[0].Spec.Requires = []string{"system-nodes", "platform-pool"} },
 			[]string{"ComponentDefinition/karpenter: the NodeProvisioner must not require platform-pool"}},
 		{"karpenter disabled", func(s *catalog.Set) { s.Definitions[0].Spec.Disabled = true },
-			[]string{"ComponentDefinition/karpenter: the NodeProvisioner cannot be disabled"}},
+			[]string{"ComponentDefinition/karpenter: the NodeProvisioner cannot be disabled", "set: the catalog has no enabled Platform NodeProvisioner"}},
+		// Karpenter is required: exactly one enabled Platform
+		// NodeProvisioner, which the graph's platform-pool requires.
+		{"no NodeProvisioner", func(s *catalog.Set) {
+			s.Definitions[0].Spec.Role = ""
+			s.Definitions[0].Name = "nodes"
+			s.Definitions[1].Spec.Requires = []string{"nodes"}
+			for i := range s.Releases[0].Spec.Content.Kubernetes {
+				s.Releases[0].Spec.Content.Kubernetes[i].Components[0].Name = "nodes"
+			}
+		}, []string{"set: the catalog has no enabled Platform NodeProvisioner (spec.role: NodeProvisioner)"}},
+		{"two NodeProvisioners", func(s *catalog.Set) {
+			s.Definitions = append(s.Definitions, mkDef("other-nodes", func(d *cloudv1alpha1.ComponentDefinition) {
+				d.Spec.Role = cloudv1alpha1.ComponentRoleNodeProvisioner
+				d.Spec.Provider = cloudv1alpha1.CloudProvider("onprem")
+				d.Spec.Requires = []string{"system-nodes"}
+			}))
+		}, []string{"set: the catalog has 2 enabled Platform NodeProvisioners (karpenter, other-nodes)"}},
 		{"a release without a serial", func(s *catalog.Set) { s.Releases[0].Spec.Serial = nil }, []string{"Release/2026-11-a: spec.serial is not set"}},
 		{"a serial of 0", func(s *catalog.Set) { s.Releases[0].Spec.Serial = int64p(0) }, []string{"Release/2026-11-a: spec.serial 0 is below 1"}},
 		{"serials that tie", func(s *catalog.Set) { s.Releases = append(s.Releases, mkRelease("2026-11-b", 1, nil)) },

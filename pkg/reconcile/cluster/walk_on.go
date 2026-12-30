@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	protectionv1beta1 "github.com/crossplane/crossplane/apis/v2/protection/v1beta1"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -32,10 +33,13 @@ import (
 const walkTimeout = time.Minute
 
 // walkOn reports whether the component walk installs, updates and
-// removes the platform components (--component-walk=on, PROP-08 step
-// 4d-2a): the walk decides and the engines write; the platform apply
-// (PlatformSet) writes the cross-component Usages and records what the
-// engines wrote in the store inventory.
+// removes the platform components (--component-walk=on, PROP-08 steps
+// 4d-2a and 4d-2b): the walk decides and the engines write, the Usages
+// between components included (each by the component whose Release uses
+// the object); the platform apply (PlatformSet) records what the engines
+// wrote in the store inventory and writes only what the walk does not walk
+// this pass. The cluster's deletion removes them by the reverse walk
+// (walk_delete.go).
 func (s *Reconciler) walkOn() bool {
 	return s.deps.ComponentWalk == config.ComponentWalkOn && s.deps.Components != nil
 }
@@ -336,6 +340,39 @@ func (w *walked) iamDecide(s *Reconciler) func(context.Context, client.Object) s
 	}
 }
 
+// usageDecide is the platform plan's UsageGate with the walk on: a Usage
+// whose user is a Release of a helm component the walk walks is the
+// component's engine's (PROP-08 step 4d-2b), so the apply records one that
+// exists and waits for one that does not; any other Usage is applied as
+// rendered (a component not comparable this pass, a walk that could not
+// run), as with the walk off.
+func (w *walked) usageDecide(s *Reconciler, plan crossplaneaws.PlatformPlan) func(context.Context, client.Object) sequence.Decision {
+	owner := map[string]string{}
+	for _, c := range plan.Components {
+		for _, name := range plan.ReleaseObjectNames(c) {
+			owner[name] = c.Name
+		}
+	}
+	return func(ctx context.Context, obj client.Object) sequence.Decision {
+		u, ok := obj.(*protectionv1beta1.Usage)
+		if !ok || u.Spec.By == nil || u.Spec.By.ResourceRef == nil || !w.walkedNode(owner[u.Spec.By.ResourceRef.Name]) {
+			return sequence.Decision{}
+		}
+		r, err := managed.RefOf(obj, s.deps.Kube.Scheme())
+		if err != nil {
+			return sequence.Decision{Hold: err.Error()}
+		}
+		live, err := s.deps.Objects().Read(ctx, r)
+		switch {
+		case err != nil:
+			return sequence.Decision{Hold: fmt.Sprintf("Usage %s could not be read: %v", r.Name, err)}
+		case live == nil || live.GetDeletionTimestamp() != nil:
+			return sequence.Decision{Hold: "the component walk to write it"}
+		}
+		return sequence.Decision{Skip: true}
+	}
+}
+
 // walkedNode reports whether the walk walked the graph node this pass
 // (desired or removed): its engine writes and deletes its objects.
 func (w *walked) walkedNode(node string) bool {
@@ -371,12 +408,15 @@ func (w *walked) removing() bool {
 //     it cannot tell, nothing does);
 //   - it is a Release, or IAM (with the component's labels), of a node
 //     the walk walks (its engine prunes or deletes it);
+//   - it is a Usage whose user is a Release of a helm component the walk
+//     walks (its engine prunes or releases it, PROP-08 step 4d-2b);
 //   - it is a Usage between components while an uninstall is under way
 //     (it orders that uninstall).
 //
 // Everything else is pruned as with the walk off: a planned component's
 // object of a node the walk does not walk this pass, a Usage the set
-// dropped. An object that cannot be read is kept.
+// dropped whose user is gone or no walked component's. An object that
+// cannot be read is kept.
 func (s *Reconciler) walkInventory(inv sequence.Inventory, w *walked, plan crossplaneaws.PlatformPlan) sequence.Inventory {
 	if w == nil {
 		return inv
@@ -426,7 +466,7 @@ func (k walkKeeping) keeps(ctx context.Context, r managed.Ref) bool {
 	comp := live.GetLabels()[crossplane.LabelComponent]
 	switch {
 	case comp == "" && r.Kind == managed.UsageKind:
-		return k.w.removing()
+		return k.usedByWalked(ctx, live) || k.w.removing()
 	case comp == "":
 		return false
 	case !k.w.planned[comp]:
@@ -435,6 +475,26 @@ func (k walkKeeping) keeps(ctx context.Context, r managed.Ref) bool {
 		return k.w.walkedNode(comp)
 	}
 	return k.w.walkedNode(component.CloudResourcesNode(comp))
+}
+
+// usedByWalked reports whether the Usage's user is a live Release of a
+// helm component the walk walks: that component's engine owns the Usage.
+// An unreadable user keeps it.
+func (k walkKeeping) usedByWalked(ctx context.Context, usage *unstructured.Unstructured) bool {
+	kind, _, _ := unstructured.NestedString(usage.Object, "spec", "by", "kind")
+	name, _, _ := unstructured.NestedString(usage.Object, "spec", "by", "resourceRef", "name")
+	if kind != crossplaneaws.HelmReleaseGVK.Kind || name == "" {
+		return false
+	}
+	user, err := k.s.deps.Objects().Read(ctx, managed.Ref{APIVersion: crossplaneaws.HelmReleaseGVK.GroupVersion().String(),
+		Kind: kind, Namespace: usage.GetNamespace(), Name: name})
+	switch {
+	case err != nil:
+		return true
+	case user == nil:
+		return false
+	}
+	return k.w.walkedNode(user.GetLabels()[crossplane.LabelComponent])
 }
 
 // held is why the walk does not let a component be written this pass; ""

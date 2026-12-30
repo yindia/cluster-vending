@@ -121,7 +121,7 @@ func (s *Reconciler) walkRemovals(ctx context.Context, row *model.Cluster, plan 
 	}
 	comps := map[string]contract.Component{}
 	for _, name := range slices.Sorted(maps.Keys(candidates)) {
-		got, err := s.removedComponents(row, plan, defs[name], found[name])
+		got, err := s.removedComponents(row, plan.ClusterPrefix, defs[name], found[name])
 		if err != nil {
 			keep(name, err.Error())
 			continue
@@ -187,7 +187,7 @@ func removalRequires(requires []string, inGraph, removed map[string]bool, defs m
 // removedComponents are a removed component's nodes: its helm node from
 // its live Releases, and its cloud resources node when its definition asks
 // for a role or the cluster has IAM of it.
-func (s *Reconciler) removedComponents(row *model.Cluster, plan crossplaneaws.PlatformPlan, d component.Definition,
+func (s *Reconciler) removedComponents(row *model.Cluster, prefix string, d component.Definition,
 	live *installedObjects) (map[string]contract.Component, error) {
 	out := map[string]contract.Component{}
 	helm, err := crossplanebackend.FromReleases(d.Name, live.releases)
@@ -199,7 +199,7 @@ func (s *Reconciler) removedComponents(row *model.Cluster, plan crossplaneaws.Pl
 	}
 	out[d.Name] = helm
 	if d.CloudResources.IAMRole != nil || len(live.iam) > 0 {
-		cloud, err := crossplanebackend.FromRemovedIAM(row.TenantID, row.ID, plan.ClusterPrefix, d.Name, live.iam)
+		cloud, err := crossplanebackend.FromRemovedIAM(row.TenantID, row.ID, prefix, d.Name, live.iam)
 		if err != nil {
 			return nil, err
 		}

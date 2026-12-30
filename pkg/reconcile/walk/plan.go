@@ -36,10 +36,12 @@ func (p *pass) observe(ctx context.Context) {
 // The install side sees every removed component as Ready, so the graph
 // never creates or updates one; that hides nothing from a desired node,
 // since none requires a removed one (resolve refuses it). The uninstall
-// side sees only the removed components' real states and every desired one
-// Absent, said explicitly because a missing entry is Unknown and would
-// hold the deletes: a removed node goes once no present removed node
-// requires it, and what the desired nodes require is never theirs to hold.
+// side sees only the removed components' real states, the external nodes'
+// as given, and every desired one Absent, said explicitly because a missing
+// entry is Unknown and would hold the deletes: a removed node goes once no
+// present removed node requires it, nor a present external node (the
+// platform pool holds the NodeProvisioner), and what the desired nodes
+// require is never theirs to hold.
 // With nothing desired there is no install side, so a cluster being torn
 // down is done whatever state its infrastructure is in.
 func (p *pass) step() dag.Step {
@@ -57,7 +59,13 @@ func (p *pass) step() dag.Step {
 		}
 		install = p.in.Graph.Install(seen)
 	}
-	seen := map[string]dag.State{}
+	// The external nodes as given: one present (or not given: Unknown)
+	// holds what it requires, as the platform pool holds the
+	// NodeProvisioner.
+	seen := maps.Clone(p.in.External)
+	if seen == nil {
+		seen = map[string]dag.State{}
+	}
 	for name, n := range p.nodes {
 		seen[name] = dag.Absent
 		if n.removed {
@@ -130,7 +138,7 @@ func (p *pass) actions(s dag.Step) []action {
 // retryFailed is the retry of a Failed node, if it is due: an Update of a
 // desired one once everything it requires is Ready (the same rule as any
 // update), a Delete of a removed one once no present removed node requires
-// it (the same rule as any delete).
+// it, nor a present external node (the same rule as any delete).
 func (p *pass) retryFailed(name string) (action, bool) {
 	n := p.nodes[name]
 	if !p.retries[name].Due(n.key, p.in.Now) {
@@ -158,6 +166,11 @@ func (p *pass) requirementsReady(name string) bool {
 func (p *pass) requiredByRemoved(name string) bool {
 	for other, n := range p.nodes {
 		if n.removed && other != name && p.statuses[other].State != dag.Absent && p.closure(other)[name] {
+			return true
+		}
+	}
+	for _, other := range p.in.Graph.Order() {
+		if p.in.Graph.External(other) && p.in.External[other] != dag.Absent && p.closure(other)[name] {
 			return true
 		}
 	}

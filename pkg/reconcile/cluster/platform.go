@@ -238,12 +238,14 @@ func (s *Reconciler) installPlatform(ctx context.Context, row *model.Cluster) (*
 	preserve := slices.ContainsFunc(skipped, func(c component.NotInstalled) bool { return c.Preserve })
 	var walking *walked
 	if s.walkOn() {
-		// The engines write the platform components; this apply writes the
-		// Usages between them and records what the engines wrote.
+		// The engines write the platform components, their Usages
+		// included; this apply records what the engines wrote and writes
+		// only what the walk does not walk this pass.
 		plan.OrderByRequires = true
 		walking = s.runWalk(ctx, row, in, plan, gate, removalGuard{preserve: preserve, held: catalog.d.Hold, running: catalog.live})
 		plan.ReleaseGate = gate.walkDecide(walking)
 		plan.IAMGate = walking.iamDecide(s)
+		plan.UsageGate = walking.usageDecide(s, plan)
 	}
 	plan.ReleaseGate = catalog.releaseGate(gate, plan.ReleaseGate)
 	owner := reconcile.Owner{TenantID: row.TenantID, CloudAccountID: row.CloudAccountID, Kind: model.OwnerClusterComponents, ID: row.ID}

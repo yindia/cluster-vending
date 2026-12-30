@@ -406,3 +406,102 @@ func TestWalkOnClusterDeletionRemovesItsComponents(t *testing.T) {
 		}
 	}
 }
+
+// silentHelm is the helm engine reading as the real one and writing
+// nothing.
+type silentHelm struct{ contract.Backend }
+
+func (silentHelm) Create(context.Context, contract.Target, contract.Component) error { return nil }
+func (silentHelm) Update(context.Context, contract.Target, contract.Component) error { return nil }
+
+// withSilentHelm replaces the world's helm engine with one that writes
+// nothing.
+func (w world) withSilentHelm(t *testing.T) {
+	t.Helper()
+	reg := contract.NewRegistry()
+	for _, kind := range contract.Kinds() {
+		real, err := w.svc.deps.Components.For(kind)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := real
+		if kind == contract.KindHelm {
+			b = silentHelm{real}
+		}
+		if err := reg.Register(kind, contract.DefaultEngines[kind], func(contract.Deps) (contract.Backend, error) { return b, nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := contract.NewFactory(reg, nil, contract.Deps{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.svc.deps.Components = f
+}
+
+// usageNames are the cluster's Usages whose user is a Helm Release.
+func (w world) releaseUsageNames(t *testing.T) []string {
+	t.Helper()
+	list := &unstructured.UnstructuredList{}
+	list.SetGroupVersionKind(schema.GroupVersionKind{Group: "protection.crossplane.io", Version: "v1beta1", Kind: "UsageList"})
+	if err := w.kube.List(t.Context(), list, client.InNamespace(worldNS)); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, u := range list.Items {
+		if kind, _, _ := unstructured.NestedString(u.Object, "spec", "by", "kind"); kind == crossplaneaws.HelmReleaseGVK.Kind {
+			out = append(out, u.GetName())
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+// With the walk on, the Usages a component's Releases make (of its
+// attachments, of the component it requires, between its own Releases)
+// are its engine's: the platform apply only records them. One deleted
+// comes back through the engine, never through the apply; the store keeps
+// recording it.
+func TestWalkOnTheEnginesOwnTheUsages(t *testing.T) {
+	w, _, row := irsaCatalogWorld(t, walkOnOpts(t))
+	usages := w.releaseUsageNames(t)
+	if len(usages) < 2 {
+		t.Fatalf("Usages used by Releases: %v; want mesh's of base and of its attachment", usages)
+	}
+	records := w.componentRecords(t)
+	for _, name := range usages {
+		if !slices.Contains(records, w.normal(managed.UsageKind+"/"+name)) {
+			t.Errorf("Usage %s is not recorded", name)
+		}
+	}
+	gone := usages[0]
+	u := &unstructured.Unstructured{}
+	u.SetGroupVersionKind(schema.GroupVersionKind{Group: "protection.crossplane.io", Version: "v1beta1", Kind: managed.UsageKind})
+	u.SetNamespace(worldNS)
+	u.SetName(gone)
+	if err := w.kube.Delete(t.Context(), u); err != nil {
+		t.Fatal(err)
+	}
+
+	real := w.svc.deps.Components
+	w.withSilentHelm(t)
+	for range 2 {
+		row = w.pass(t, row)
+	}
+	if got := w.releaseUsageNames(t); slices.Contains(got, gone) {
+		t.Fatalf("Usage %s came back with the helm engine writing nothing: the apply wrote it", gone)
+	}
+	w.svc.deps.Components = real
+	for range 2 {
+		row = w.pass(t, row)
+	}
+	if got := w.releaseUsageNames(t); !slices.Equal(got, usages) {
+		t.Errorf("Usages %v, want %v back", got, usages)
+	}
+	if got := w.componentRecords(t); !slices.Equal(got, records) {
+		t.Errorf("records %v, want %v", got, records)
+	}
+	if got := phases(storedPlatform(row)); got != "base=READY,mesh=READY" {
+		t.Errorf("phases: %s", got)
+	}
+}

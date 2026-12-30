@@ -84,7 +84,7 @@ func usageWebhook(ctx context.Context, c client.Reader, obj client.Object) error
 // them (a component's Release is used by the Releases of every component
 // of a higher sequence and of those requiring it), the usage webhook, and
 // the EKS cluster.
-func newLiveDelOrder(t *testing.T) *delOrder {
+func newLiveDelOrder(t *testing.T, opts ...func(*reconcile.Deps)) *delOrder {
 	t.Helper()
 	d := &delOrder{t: t, holds: map[string]int{}, deleting: map[string]int{}, td: &fakeTeardowns{}}
 	var defs []cloudv1alpha1.ComponentDefinition
@@ -102,7 +102,7 @@ func newLiveDelOrder(t *testing.T) *delOrder {
 		return c.Delete(ctx, obj, opts...)
 	}}
 	d.webhook = usageWebhook
-	d.world = newWorld(t, funcs, nil, func(deps *reconcile.Deps) { deps.Platform, deps.Teardowns = d.src, d.td })
+	d.world = newWorld(t, funcs, nil, append([]func(*reconcile.Deps){func(deps *reconcile.Deps) { deps.Platform, deps.Teardowns = d.src, d.td }}, opts...)...)
 	d.prefix = crossplaneaws.ClusterPrefix(worldTenant, d.row.ID, d.row.Name)
 	for _, c := range liveComponents {
 		d.platformComponent(c.name, rankBase)

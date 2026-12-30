@@ -88,13 +88,20 @@ func (g *Graph) Install(observed map[string]State) Step {
 // once no present node requires it, directly or through a bundle (so the
 // add-ons go after everything that runs on them), and what it requires
 // waits until it is Absent. External nodes are the cluster pipeline's to
-// delete, once this is done. Present is anything not observed Absent: an
-// Unknown node counts, so a failed status read never lets the walk delete
-// what is under it. An Unknown or Failed node is not deleted in this step.
+// delete, once this is done; a present one holds what it requires (the
+// NodeProvisioner waits while the platform pool exists), and is in no list
+// itself. Present is anything not observed Absent: an Unknown node counts,
+// so a failed status read never lets the walk delete what is under it. An
+// Unknown or Failed node is not deleted in this step.
 func (g *Graph) Uninstall(observed map[string]State) Step {
 	present := map[string]bool{}
+	holding := map[string]bool{}
 	for _, name := range g.order {
-		if g.owned(name) && observed[name] != Absent {
+		if observed[name] == Absent || g.Bundle(name) {
+			continue
+		}
+		holding[name] = true
+		if g.owned(name) {
 			present[name] = true
 		}
 	}
@@ -111,7 +118,7 @@ func (g *Graph) Uninstall(observed map[string]State) Step {
 			s.Failed = append(s.Failed, name)
 			continue
 		}
-		if g.requiredByPresent(name, present) {
+		if g.requiredByPresent(name, holding) {
 			s.Waiting = append(s.Waiting, name)
 			continue
 		}

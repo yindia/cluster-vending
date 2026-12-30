@@ -76,7 +76,16 @@ func (s *Reconciler) driveDelete(ctx context.Context, row *model.Cluster) (bool,
 		return false, err
 	}
 	recordPlatformDeletion(ctx, row, len(plat.components) == 0)
-	if gone, err := s.removeAbove(ctx, row, plat); err != nil || !gone {
+	// With --component-walk=on, by the reverse walk: every platform
+	// component but the NodeProvisioner and what it requires
+	// (walk_delete.go).
+	removeAbove := s.removeAbove
+	if s.walkOn() {
+		removeAbove = func(ctx context.Context, row *model.Cluster, p *platformRemoval) (bool, error) {
+			return s.walkDelete(ctx, row, p, stagePlatform)
+		}
+	}
+	if gone, err := removeAbove(ctx, row, plat); err != nil || !gone {
 		appendDeleteStage(ctx, down)
 		return false, err
 	}
@@ -95,11 +104,18 @@ func (s *Reconciler) driveDelete(ctx context.Context, row *model.Cluster) (bool,
 	if !s.deleteNodeGroups(ctx, row, cl, skip == "") {
 		return false, nil
 	}
-	// 5. Karpenter: its chart and IAM; then the cloud sweep (what the
+	// 5. Karpenter: its chart and IAM (with the walk on, every platform
+	// component left); then the cloud sweep (what the
 	// cluster's controllers left in the account, by its tags: always, also
 	// when the node or load balancer stages were skipped or timed out);
 	// then its queue, rules and node role.
-	if gone, err := s.removeKarpenterChart(ctx, row, plat); err != nil || !gone {
+	removeKarpenter := s.removeKarpenterChart
+	if s.walkOn() {
+		removeKarpenter = func(ctx context.Context, row *model.Cluster, p *platformRemoval) (bool, error) {
+			return s.walkDelete(ctx, row, p, stageKarpenter)
+		}
+	}
+	if gone, err := removeKarpenter(ctx, row, plat); err != nil || !gone {
 		return false, err
 	}
 	if !s.sweepCloud(ctx, row, records) {

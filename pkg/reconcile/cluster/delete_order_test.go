@@ -139,7 +139,7 @@ const holdFinalizer = "test.cluster-vending.io/provider"
 // base); platform components karpenter (sequence 0), early (10), base and
 // mesh (100, mesh requires base); the add-ons, the Karpenter queue, rule,
 // node role and access entry and the default node group, all recorded.
-func newDelOrder(t *testing.T) *delOrder {
+func newDelOrder(t *testing.T, opts ...func(*reconcile.Deps)) *delOrder {
 	t.Helper()
 	d := &delOrder{t: t, holds: map[string]int{}, deleting: map[string]int{}}
 	d.td = &fakeTeardowns{}
@@ -167,7 +167,7 @@ func newDelOrder(t *testing.T) *delOrder {
 	gpu, dash := platformDef("gpu", "base"), platformDef("dash", "gpu")
 	gpu.Spec.Management, dash.Spec.Management = cloudv1alpha1.ComponentManagementTenant, cloudv1alpha1.ComponentManagementTenant
 	d.src = &fakePlatform{offered: "2026-11-a", defs: []cloudv1alpha1.ComponentDefinition{mesh, base, early, karp, gpu, dash}}
-	d.world = newWorld(t, funcs, nil, func(deps *reconcile.Deps) { deps.Platform, deps.Teardowns = d.src, d.td })
+	d.world = newWorld(t, funcs, nil, append([]func(*reconcile.Deps){func(deps *reconcile.Deps) { deps.Platform, deps.Teardowns = d.src, d.td }}, opts...)...)
 	d.prefix = crossplaneaws.ClusterPrefix(worldTenant, d.row.ID, d.row.Name)
 
 	d.workload()

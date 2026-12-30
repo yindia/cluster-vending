@@ -1,6 +1,7 @@
 package catalog
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -41,6 +42,7 @@ func Check(set Set, opts Options) []Problem {
 	problems = append(problems, defProblems...)
 	problems = append(problems, checkDefinitions(defs)...)
 	problems = append(problems, checkSequences(defs)...)
+	problems = append(problems, checkNodeProvisioner(defs)...)
 	problems = append(problems, checkPhases(defs)...)
 	problems = append(problems, checkInfrastructure(defs, pinnedOnPool(set, defs))...)
 	problems = append(problems, checkReleases(set, defs, opts)...)
@@ -185,6 +187,32 @@ func checkSequences(defs []component.Definition) []Problem {
 		}
 	}
 	return problems
+}
+
+// checkNodeProvisioner: the catalog has exactly one enabled Platform
+// NodeProvisioner (component.RoleOf). Every cluster's nodes are launched by
+// it, and the graph's platform-pool requires it (component.Graph): with
+// none, nothing would launch the pool's nodes and nothing would hold
+// Karpenter's removal until they are gone; with two, which one launches the
+// pool is not said. A disabled one is not counted (checkSequences says it
+// cannot be).
+func checkNodeProvisioner(defs []component.Definition) []Problem {
+	var names []string
+	for _, d := range component.WithRole(defs, component.RoleNodeProvisioner, "") {
+		if d.IsPlatform() && !d.Disabled && !d.IsBundle() {
+			names = append(names, d.Name)
+		}
+	}
+	switch len(names) {
+	case 1:
+		return nil
+	case 0:
+		return []Problem{{Object: "set", Message: "the catalog has no enabled Platform NodeProvisioner (spec.role: NodeProvisioner): " +
+			"exactly one launches every cluster's nodes, and the platform pool requires it"}}
+	}
+	slices.Sort(names)
+	return []Problem{{Object: "set", Message: fmt.Sprintf("the catalog has %d enabled Platform NodeProvisioners (%s): exactly one launches every cluster's nodes",
+		len(names), strings.Join(names, ", "))}}
 }
 
 // checkReleases: serials, content, bundles, version groups, and a pin for

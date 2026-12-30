@@ -485,6 +485,23 @@ stage and what it waits for.
    leaves them, and IAM refuses to delete a role a profile still holds. No
    other profile is touched.
 
+   With `--component-walk=on`, stages 3 and 5 are the reverse component walk
+   (`pkg/reconcile/cluster/walk_delete.go`). In the graph the platform pool
+   (the external node `platform-pool`) requires Karpenter, the NodeProvisioner.
+   In stage 3 the walk sees the pool present, so it removes every platform
+   component except Karpenter and what it requires (its IAM), which the pool
+   holds. The stage is done once only those are left. Each component goes
+   after the components that require it or whose Releases use its Releases,
+   and its chart goes before its IAM. Stage 4 runs as before. In stage 5 the
+   walk sees the pool gone and removes what is left (Karpenter's chart, then
+   its IAM) before the cloud sweep. If the catalog has no NodeProvisioner at
+   deletion time, the shipped name (`karpenter`) plays the role, so Karpenter
+   is never removed before the pools. A component whose
+   definition has left the catalog is still uninstalled, from its live
+   Releases. Each pass is worked out again from the store records and the live
+   objects, so a deletion resumes after a restart. If the flag is switched back
+   to `off` during a deletion, today's stages finish it.
+
    Between the chart and the node role runs the **cloud sweep**
    (`pkg/reconcile/cluster/delete_cloud_sweep.go`, `awscloud.SweepCluster`):
    with the tenant role, in the cluster's region, it finds by the cluster's
@@ -596,11 +613,13 @@ removed in reverse order when the cluster is deleted.
 declares it in `spec.role`, and the platform finds it by it, never by name
 (`pkg/component/roles.go` is the one place that knows the role and what it
 implies). At most one definition per cloud plays the role, and only a Platform
-one (`controller --check`, the `Valid` condition):
+one (`controller --check`, the `Valid` condition). Karpenter is required:
+`controller --check` refuses a catalog without exactly one enabled Platform
+NodeProvisioner.
 
 | Role | Shipped as | What the role implies |
 |---|---|---|
-| `NodeProvisioner` | `karpenter` | Installs first (sequence 0, whatever `spec.sequence` says; 0 is no other definition's). The only definition on the system group (`${system.*}`), never on the platform pool. Cannot be disabled (CEL). The platform pool is applied once it is `Ready`, and its controller policy is the one the pool's node class needs. Removed last on deletion, after the node groups. |
+| `NodeProvisioner` | `karpenter` | Required: exactly one enabled in the catalog. Installs first (sequence 0, whatever `spec.sequence` says; 0 is no other definition's). The only definition on the system group (`${system.*}`), never on the platform pool. Cannot be disabled (CEL). The platform pool is applied once it is `Ready`, and its controller policy is the one the pool's node class needs. In the component graph `platform-pool` requires it, so what runs on the pool waits for it there too. Removed last on deletion, after the node groups. |
 
 A definition without a role is an ordinary component: `sequence` and
 `requires` order it and `sizing` sizes it, so adding or removing one is a
@@ -764,15 +783,17 @@ controller manages it around that
   failed components, recovers a stuck revision at once, and restarts a failed or
   timed-out automatic upgrade. It answers per item what happens (`Retry`, `Fix`,
   `Nothing`).
-- **`--component-walk=on`** (PROP-08 steps 4d-1 and 4d-2a; default `off`). The
+- **`--component-walk=on`** (PROP-08 steps 4d-1, 4d-2a and 4d-2b; default `off`). The
   component walk decides and the engines write. Each pass walks the platform
   components' graph (`pkg/reconcile/cluster/walk_on.go`) before `PlatformSet`
   is applied: the `crossplane-helm` engine writes a component's Releases, the
   `crossplane` engine its IAM, with the same objects as with `off`, so a
-  cluster switches either way without a delete or a Helm upgrade. `PlatformSet`
-  then writes only the Usages between components (and the IAM of a component
-  the walk cannot compare this pass) and records every object in the store
-  inventory as before; it deletes nothing the walk owns. A platform component
+  cluster switches either way without a delete or a Helm upgrade. The
+  `crossplane-helm` engine also writes the Usages whose user is one of the
+  component's Releases (the same Usages as with `off`). `PlatformSet` then
+  writes only the objects of a component the walk cannot compare this pass,
+  and records every object in the store inventory as before. It deletes
+  nothing the walk owns. A platform component
   the cluster no longer has is uninstalled by the walk, its chart before its
   IAM (`walk_removed.go`); nothing is removed while the plan is partial or the
   catalog cannot be read. Installs follow `requires` in
@@ -789,8 +810,9 @@ controller manages it around that
   `--helm-max-failures`, until its spec changes or `cluster retry --component`
   (which still recovers a stuck release). A pause the backoff set earlier is
   lifted once. The retries are kept in the status (`walk_retries` of each
-  platform component). Status, events, deletion and tenant components are as
-  with `off`. `shadow` plans the walk, writes nothing and logs where it differs
+  platform component). Status, events and tenant components are as with
+  `off`. A deletion removes the platform components by the reverse walk (stages
+  3 and 5, see [Deletion](#deletion)). `shadow` plans the walk, writes nothing and logs where it differs
   from the gate.
 
 #### Provider runtime
@@ -920,8 +942,10 @@ placed on the system group, and a system-group component that requires one on
 the pool. It also refuses a definition named like an infrastructure node, an
 install whose `requires` does not reach `system-nodes` (directly or through what
 it requires), one placed with `${platform.*}` (in its `platformValues` or a
-release pin's values) whose `requires` does not reach `platform-pool`, and a
-NodeProvisioner whose `requires` reaches `platform-pool`. An imported cluster keeps the node group it adopted for both
+release pin's values) whose `requires` does not reach `platform-pool`, a
+NodeProvisioner whose `requires` reaches `platform-pool`, and a catalog without
+exactly one enabled Platform NodeProvisioner. The graph adds the edge from
+`platform-pool` to the NodeProvisioner itself, from its role. An imported cluster keeps the node group it adopted for both
 placeholders. If the config has no platform pool,
 `${platform.*}` falls back to the system group.
 
@@ -1972,7 +1996,7 @@ Accepted by every command.
 | Flag | Meaning |
 |---|---|
 | `--export` | Reads the management cluster (`--kubeconfig`) and writes its `ComponentDefinition`s, `Release`s and `ReleaseChannel`s as clean manifests (no status, uid, resourceVersion, managed fields, finalizers or shipped label and hash; the `cloud.cluster-vending.io/catalog-schema: "1"` annotation added; releases without a serial numbered in creation order). One multi-document stream on stdout, or with `--export-dir <dir>` the layout `definitions/`, `releases/`, `channels/` with one file per object and a `kustomization.yaml`. On stderr it lists how the live definitions differ from this build's embedded catalog. |
-| `--check -f <path\|->` | Reads rendered manifests (`kustomize build ... \| cluster-vending controller --config platform.yaml --check -f -`), makes no cluster call, prints every problem and exits 1 if there is any: the three channels once each, requirements that exist and do not cycle, a requirement's sequence not above its dependent's, one definition per role per cloud, the `NodeProvisioner` on and alone at sequence 0 and on the system group, unique serials, consecutive minors and one minor per channel, a pin for every enabled chart (and companion) on every minor, channels naming releases of the set, each definition's `Valid` checks, the schema annotation, and the sizing of the system group, of the bootstrap set (CPU, memory and pods per node) and of the platform pool against `nodeGroups.system` and `nodeGroups.platform` of `--config` (the defaults without it). Disabling a component switches its dependents off with it: that is not a problem. |
+| `--check -f <path\|->` | Reads rendered manifests (`kustomize build ... \| cluster-vending controller --config platform.yaml --check -f -`), makes no cluster call, prints every problem and exits 1 if there is any: the three channels once each, requirements that exist and do not cycle, a requirement's sequence not above its dependent's, one definition per role per cloud, exactly one enabled Platform `NodeProvisioner`, on and alone at sequence 0 and on the system group, unique serials, consecutive minors and one minor per channel, a pin for every enabled chart (and companion) on every minor, channels naming releases of the set, each definition's `Valid` checks, the schema annotation, and the sizing of the system group, of the bootstrap set (CPU, memory and pods per node) and of the platform pool against `nodeGroups.system` and `nodeGroups.platform` of `--config` (the defaults without it). Disabling a component switches its dependents off with it: that is not a problem. |
 
 
 The controller's `--aws-region`, `--aws-source-role-arn` and `--aws-external-id` are

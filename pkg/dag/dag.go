@@ -29,7 +29,10 @@ type Node struct {
 	// External: made by something else, the cluster's own pipeline (the
 	// EKS cluster, its default node group). The walk observes it and never
 	// creates, updates or deletes it; components name it in Requires like
-	// any node. It may require only other external nodes.
+	// any node. It may require components too (the platform pool requires
+	// the NodeProvisioner, which launches its nodes): what requires it
+	// waits for them as well, and while it is present they are not
+	// deleted.
 	External bool
 }
 
@@ -95,8 +98,8 @@ func Build(nodes []Node) (*Graph, error) {
 				return nil, fmt.Errorf("%s requires itself", n.Name)
 			case !ok:
 				return nil, fmt.Errorf("%s requires %s, which the catalog does not have", n.Name, r)
-			case n.External && !req.External:
-				return nil, fmt.Errorf("%s is made by the cluster and cannot require %s, a component", n.Name, r)
+			case n.External && req.Bundle:
+				return nil, fmt.Errorf("%s is made by the cluster and cannot require %s, a bundle", n.Name, r)
 			}
 		}
 	}

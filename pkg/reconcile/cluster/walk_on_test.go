@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 
+	cloudv1alpha1 "github.com/yindia/cluster-vending/api/v1alpha1"
 	contract "github.com/yindia/cluster-vending/pkg/component/backend"
 	"github.com/yindia/cluster-vending/pkg/config"
 	crossplaneaws "github.com/yindia/cluster-vending/pkg/crossplane/aws"
@@ -149,6 +150,66 @@ func TestWalkOnWaitsForThePlatformPool(t *testing.T) {
 	if base := storedComponent(row, "base"); !strings.Contains(base.GetMessage(), "platform-pool") ||
 		base.GetPhase() != cloudv1.ComponentPhase_COMPONENT_PHASE_PENDING {
 		t.Errorf("base = %s %q, want PENDING waiting for platform-pool", base.GetPhase(), base.GetMessage())
+	}
+}
+
+// karpenterWorld is platformWorld with karpenter, the NodeProvisioner on
+// the system nodes, pinned, and base on the platform pool.
+func karpenterWorld(t *testing.T, opts ...func(*reconcile.Deps)) world {
+	t.Helper()
+	w, src := platformWorld(t, opts...)
+	karpenter := platformDef("karpenter", "system-nodes")
+	karpenter.Spec.Role, karpenter.Spec.Sequence = cloudv1alpha1.ComponentRoleNodeProvisioner, ptr.To(int32(0))
+	src.defs = append(src.defs, karpenter)
+	src.defs[1].Spec.Requires = []string{"platform-pool"}
+	k := &src.release.Spec.Content.Kubernetes[0]
+	k.Components = append(k.Components, cloudv1alpha1.ComponentPin{Name: "karpenter", Version: "1.0.0"})
+	w.helmConfig(t)
+	return w
+}
+
+// The platform pool requires the NodeProvisioner in the graph: a component
+// on the pool waits for Karpenter through it, even while the pool reads
+// Ready (a cluster without the platform's pool), and is written once
+// Karpenter is Ready; what requires it waits too.
+func TestWalkOnPoolComponentsWaitForTheNodeProvisioner(t *testing.T) {
+	w := karpenterWorld(t, walkOnOpts(t))
+	row := w.cluster(t)
+
+	for range 2 {
+		row = w.pass(t, row)
+		if w.release(t, "karpenter") == nil || w.release(t, "base") != nil || w.release(t, "mesh") != nil {
+			t.Fatal("want karpenter written, base and mesh held until it is Ready")
+		}
+	}
+	if base := storedComponent(row, "base"); base.GetPhase() != cloudv1.ComponentPhase_COMPONENT_PHASE_PENDING {
+		t.Errorf("base = %s %q, want PENDING", base.GetPhase(), base.GetMessage())
+	}
+
+	w.deployed(t, "karpenter")
+	row = w.pass(t, row)
+	if w.release(t, "base") == nil || w.release(t, "mesh") != nil {
+		t.Fatal("base not written once karpenter is Ready (or mesh before base)")
+	}
+}
+
+// With the platform's pool on, a pool component waits for both: Karpenter
+// Ready and the pool not yet Ready still holds it.
+func TestWalkOnPoolComponentsWaitForKarpenterAndThePool(t *testing.T) {
+	w := karpenterWorld(t, walkOnOpts(t), func(d *reconcile.Deps) {
+		d.NodeGroups.Platform.InstanceFamilies = []string{"m7i"}
+	})
+	row := w.pass(t, w.cluster(t))
+	w.deployed(t, "karpenter")
+	for range 2 {
+		row = w.pass(t, row)
+	}
+
+	if w.release(t, "base") != nil || w.release(t, "mesh") != nil {
+		t.Fatal("a pool chart was written before the platform pool is Ready")
+	}
+	if base := storedComponent(row, "base"); !strings.Contains(base.GetMessage(), "platform-pool") {
+		t.Errorf("base = %s %q, want waiting for platform-pool", base.GetPhase(), base.GetMessage())
 	}
 }
 

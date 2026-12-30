@@ -55,6 +55,9 @@ type rendered struct {
 	objects []*unstructured.Unstructured
 	names   []string
 	digests []string
+	// usages are the component's Usages (helm_usages.go) in the target's
+	// namespace.
+	usages []*unstructured.Unstructured
 }
 
 // render is c's Release objects on t, as pkg/component.planComponent and
@@ -89,14 +92,20 @@ func render(t contract.Target, c contract.Component) (rendered, error) {
 	for _, name := range out.names {
 		out.digests = append(out.digests, digests[name])
 	}
+	usages, err := renderUsages(t, c, out.names)
+	if err != nil {
+		return rendered{}, err
+	}
+	out.usages = usages
 	return out, nil
 }
 
 // set is the component's Releases as a sequence.Set: each after the one
 // before is Ready and deployed (crossplaneaws.PlatformSet's order inside a
-// component), and none written again when its live digest is the same.
-// What orders components against each other is the DAG's, not the set's.
-func (h *Helm) set(r rendered) sequence.Set {
+// component), and none written again when its live digest is the same;
+// then its Usages, each once what it names exists. What orders components
+// against each other is the DAG's, not the set's.
+func (h *Helm) set(r rendered, owned map[string]*unstructured.Unstructured) sequence.Set {
 	set := make(sequence.Set, 0, len(r.objects))
 	for i, obj := range r.objects {
 		item := sequence.Item{Object: obj, Gate: h.unchanged(r.digests[i])}
@@ -107,7 +116,7 @@ func (h *Helm) set(r rendered) sequence.Set {
 		}
 		set = append(set, item)
 	}
-	return set
+	return append(set, usageItems(r, owned)...)
 }
 
 // unchanged is a Gate that skips the write of a Release whose live digest
@@ -142,8 +151,16 @@ func (h *Helm) apply(ctx context.Context, t contract.Target, c contract.Componen
 	if err != nil {
 		return err
 	}
+	live, err := h.list(ctx, t, c.Name)
+	if err != nil {
+		return classify(fmt.Errorf("crossplane-helm: apply component %s: %w", c.Name, err))
+	}
+	owned, err := h.ownedUsages(ctx, t, users(r, live))
+	if err != nil {
+		return classify(fmt.Errorf("crossplane-helm: apply component %s: %w", c.Name, err))
+	}
 	engine := sequence.Engine{Objects: managed.Client{Kube: h.kube}}
-	if _, err := engine.Apply(ctx, h.set(r), h.inventory(t, c.Name)); err != nil {
+	if _, err := engine.Apply(ctx, h.set(r, owned), h.inventory(t, live, owned)); err != nil {
 		return classify(fmt.Errorf("crossplane-helm: apply component %s: %w", c.Name, err))
 	}
 	if err := h.retryFailed(ctx, t, r, c.Name); err != nil {
@@ -168,7 +185,10 @@ func (h *Helm) Retry(ctx context.Context, t contract.Target, c contract.Componen
 
 // Delete implements contract.Backend: one Release at a time, last first (a
 // dropped one before them), each once the ones after it are gone, so a
-// chart is uninstalled before its CRDs.
+// chart is uninstalled before its CRDs. A Usage of the component whose
+// user is gone is released first. A Release a Usage still protects is
+// asked again on every call: the Usage webhook refuses it (no error) and
+// Crossplane replays the deletion once its user is gone.
 func (h *Helm) Delete(ctx context.Context, t contract.Target, c contract.Component) error {
 	r, err := render(t, c)
 	if err != nil {
@@ -176,6 +196,13 @@ func (h *Helm) Delete(ctx context.Context, t contract.Target, c contract.Compone
 	}
 	live, err := h.list(ctx, t, c.Name)
 	if err != nil {
+		return classify(fmt.Errorf("crossplane-helm: delete component %s: %w", c.Name, err))
+	}
+	owned, err := h.ownedUsages(ctx, t, users(r, live))
+	if err != nil {
+		return classify(fmt.Errorf("crossplane-helm: delete component %s: %w", c.Name, err))
+	}
+	if err := h.releaseOrphans(ctx, orphans(owned, live)); err != nil {
 		return classify(fmt.Errorf("crossplane-helm: delete component %s: %w", c.Name, err))
 	}
 	for _, name := range deleteOrder(r.names, live) {

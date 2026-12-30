@@ -30,8 +30,12 @@ import (
 //   - Failed: Helm gave up its own retries on a counted release error
 //     (helmrel.Classify), or the workloads did not roll out within the
 //     install timeout.
+//   - OutOfDate also: a Usage of the component (helm_usages.go) can be
+//     written and is not, differs, or is no longer the component's.
 //   - Ready: every Release is deployed with the desired digest and, when
-//     the target has a workload client, its workloads are available.
+//     the target has a workload client, its workloads are available; its
+//     Usages are written (one of an object that does not exist yet waits
+//     for it without holding the component).
 //
 // Without a workload client a deployed Release is Ready, as the
 // reconciler judges it without workload clients today; a rollout the
@@ -68,6 +72,18 @@ func (h *Helm) Status(ctx context.Context, t contract.Target, c contract.Compone
 			return contract.Status{State: dag.Progressing, Reason: fmt.Sprintf("the Helm Release %s to be deleted", name)}, nil
 		}
 		return contract.Status{State: dag.OutOfDate, Reason: fmt.Sprintf("the Helm Release %s is no longer the component's", name)}, nil
+	}
+	owned, err := h.ownedUsages(ctx, t, users(r, live))
+	if err == nil {
+		var s contract.Status
+		var done bool
+		if s, done, err = h.usagesStatus(ctx, r, owned); err == nil && done {
+			return s, nil
+		}
+	}
+	if err != nil {
+		err = classify(fmt.Errorf("crossplane-helm: status of component %s: %w", c.Name, err))
+		return unknown(err), err
 	}
 	return contract.Status{State: dag.Ready}, nil
 }

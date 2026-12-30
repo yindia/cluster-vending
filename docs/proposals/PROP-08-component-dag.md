@@ -270,6 +270,14 @@ call; engines sit next to the code they wrap):
 2. **Components are anchored to the infrastructure** (`controller --check` and the `Valid`
    condition). Every add-on requires `system-nodes`, so none is created before the node group. A
    definition cannot use an infrastructure node's name; `Build` already refuses that as a duplicate.
+   Karpenter is required: `--check` refuses a catalog that does not have exactly one enabled
+   Platform NodeProvisioner (by `spec.role`, or the shipped name for a definition stored before
+   it). In the graph the external node `platform-pool` requires that NodeProvisioner.
+   `component.Graph` adds the edge from the definition's role, not from a name in ordering code.
+   So what runs on the pool waits for Karpenter through the pool, and while the pool is present
+   the reverse walk does not remove Karpenter or what it requires. An external node may require a
+   component (not a bundle). On uninstall a present one, or an Unknown one, holds what it
+   requires. A graph whose definitions have no NodeProvisioner has no such edge.
 
 ### 4.5 Multi-cloud
 
@@ -295,6 +303,16 @@ masks do not change.
 
 The rules for an unreachable cluster (let Releases go without an uninstall) stay a backend matter.
 When the target is unreachable, `Delete` orphans; the walker does not change.
+
+Status (step 4d-2b): with `--component-walk=on`, stages 3 and 5 are the reverse walk over the
+platform components (`walk_delete.go`); stages 1, 2, 4, 6 and 7 are unchanged. The pools are not
+a component yet, so they are the external node `platform-pool`, which requires the NodeProvisioner
+(§4.4). The walk runs over every platform component in both stages. In stage 3 the pool is
+present, so Karpenter and what it requires (its IAM) wait. The stage is done once only what the
+pool holds is left. Stage 4 then removes the pools and waits for their nodes. In stage 5 the walk
+sees the pool Absent and removes the rest (Karpenter's chart, then its IAM), and the cloud sweep
+follows. With no NodeProvisioner in the catalog at deletion time, the shipped name (`karpenter`)
+plays the role, so Karpenter never goes before the pools.
 
 ## 5. Migration
 
@@ -328,8 +346,8 @@ come first and the controller last.
    `system-nodes`, a `${platform.*}` one that does not reach `platform-pool`, and a NodeProvisioner
    that does. A component edge to `karpenter` is not added yet: the old path
    (`component.PlanPlatform`, `PlanTenant`) reads component edges and would leave a component out
-   whenever Karpenter is (a cluster without IRSA). It comes with the switch, or `platform-pool`
-   requires the NodeProvisioner in the graph.
+   whenever Karpenter is (a cluster without IRSA). Instead `platform-pool` requires the
+   NodeProvisioner in the graph (§4.4), which only the walk reads.
 
    **4a, built:** `--component-walk=shadow` plans the walk next to the gate, writes nothing and
    logs where the two differ. **4c:** the shadow walks each component's cloud resources node too.
@@ -388,14 +406,50 @@ come first and the controller last.
    in the catalog change, or a staying component requires it; a component not comparable this
    pass is still planned, so it is never removed.
 
-   **4d-2b and 4e (next).** The cross-component Usages become edges the engines write, the store
-   inventory is fed from the engines' label inventories and `PlatformSet` is no longer applied for
-   platform components; then the gate's ordering (`helm_gate.go`), `platform_pool_gate.go`, the
-   phase inference and `sequence` go, and `--component-walk` defaults to on.
+   **4d-2b, built: the engines write the Usages, and the walk deletes.**
+
+   *Usages.* With `--component-walk=on`, a platform component's `crossplane-helm` engine writes
+   every Usage whose user (`spec.by`) is one of its Releases: release before release within the
+   component, its first Release before its attachments, and its first Release before the last
+   Release of every lower sequence and every component it requires. The Usages come from
+   `PlatformPlan.ComponentUsages` and `backend.WithUsages`, with the same names, labels and specs as
+   `PlatformSet`, so an off cluster switched to on adopts them in place. The engine finds them by
+   `spec.by`, not by a new label. It lists them in its inventory and prunes the ones it no longer
+   renders. In its `Delete`, it releases the ones whose user is gone. A Usage belongs to its user
+   because Kubernetes collects a Usage together with its user. `PlatformSet` is still applied in
+   reduced form: its `ReleaseGate`, `IAMGate` and `UsageGate` record what the engines wrote
+   (`Skip`), so the store inventory (`OwnerClusterComponents`) stays complete for status, describe,
+   takeover, deletion and the switch back to off. It writes only the objects of a component the
+   walk does not walk this pass (not comparable, or the walk could not run). The IAM Usages
+   (attachment uses role and policy) are the `crossplane` engine's, as in 4d-2a.
+
+   *Deletion.* Stages 3 and 5 of a cluster's deletion are the reverse walk (`walk_delete.go`).
+   Desired is empty and Removed holds every platform component the cluster still has, read back
+   from its live objects (`FromReleases`, `FromRemovedIAM`). The order comes from the definitions'
+   requires, restricted to what is being removed, plus the edges that the live Usages between the
+   components' Releases imply, so a component whose definition is gone keeps its place. The
+   external node `platform-pool` requires the NodeProvisioner (§4.4). Stage 3 sees it present:
+   the walk removes everything nothing present requires, and is done once only Karpenter and what
+   it requires are left, held by the pool. Stage 4 (the pools and their nodes) runs unchanged.
+   Stage 5 sees the pool Absent and removes the rest. A catalog without a NodeProvisioner falls
+   back to the shipped name. No split is computed outside the graph. Every pass is worked out again from the store records and
+   the live objects. No retry is carried between passes, so a deletion never gives up. Because the
+   records stay until the end, the stages of the walk off finish the deletion if the flag is
+   switched back. A read error of the catalog, a record, an object or the Usages fails the pass.
+   Nothing is deleted on that pass.
+
+   **4e (next).** The store inventory is fed from the engines' label inventories, and `PlatformSet`
+   is no longer applied for platform components. Then these go: the gate's ordering
+   (`helm_gate.go`), `platform_pool_gate.go`, the phase inference, `sequence` for platform
+   components, the sequence-based deletion of stage 3 and `removeKarpenterChart`. Then
+   `--component-walk` defaults to on.
 5. **Add-ons as components**: the add-on engine, the definitions from `addons.yaml`, the `addons`
    bundle. The `eks.Addon` objects keep their names.
 6. **The platform pool as `manifests`**: the `apply` engine in `pkg/kube/apply`.
 7. **Uninstall by the reverse walk**; deletion stages 2 to 6 fold into it. Requires §4.4 (1).
+   Status: stages 3 and 5 are folded in, with `--component-walk=on` only (4d-2b, §4.7). Stages 2
+   (tenant components), 4 (the pools, once the platform pool is a `manifests` node, step 6) and
+   6 (add-ons, step 5) are still to be folded in.
 8. **Updates through the walk**: release moves, catalog changes and upgrades mark nodes OutOfDate.
    `MoveOrder`, `catalogOrder` and `definitionOrder` go.
 

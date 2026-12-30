@@ -38,12 +38,46 @@ func TestExternalNodesAreOnlyObserved(t *testing.T) {
 	}
 }
 
-// Infrastructure does not wait for components: an external node requiring
-// one would put a component under the cluster.
-func TestExternalRequiresOnlyExternal(t *testing.T) {
-	_, err := Build([]Node{{Name: "karpenter"}, {Name: "system-nodes", External: true, Requires: []string{"karpenter"}}})
+// An external node may require a component: the platform pool requires
+// the NodeProvisioner that launches its nodes. What runs on the pool waits
+// for both; on uninstall the NodeProvisioner (and what it requires) stays
+// while the pool is present, Unknown included, and goes once it is Absent.
+func TestExternalRequiresAComponent(t *testing.T) {
+	g := build(t, []Node{
+		{Name: "system-nodes", External: true},
+		{Name: "karpenter-iam"},
+		{Name: "karpenter", Requires: []string{"system-nodes", "karpenter-iam"}},
+		{Name: "platform-pool", External: true, Requires: []string{"system-nodes", "karpenter"}},
+		{Name: "istiod", Requires: []string{"platform-pool"}},
+	})
 
-	if err == nil || !strings.Contains(err.Error(), "system-nodes is made by the cluster and cannot require karpenter, a component") {
+	s := g.Install(map[string]State{"system-nodes": Ready, "karpenter-iam": Ready, "karpenter": Progressing, "platform-pool": Ready, "istiod": Absent})
+	check(t, "a pool component waits for the NodeProvisioner through the pool", s.Waiting, []string{"istiod"})
+	check(t, "nothing created", s.Create, nil)
+	s = g.Install(map[string]State{"system-nodes": Ready, "karpenter-iam": Ready, "karpenter": Ready, "platform-pool": Ready, "istiod": Absent})
+	check(t, "then it goes", s.Create, []string{"istiod"})
+
+	for _, pool := range []State{Ready, Progressing, Unknown} {
+		s = g.Uninstall(map[string]State{"system-nodes": Ready, "karpenter-iam": Ready, "karpenter": Ready, "platform-pool": pool, "istiod": Ready})
+		check(t, "only what runs on the pool goes while it is "+pool.String(), s.Delete, []string{"istiod"})
+		check(t, "the NodeProvisioner and its IAM wait while it is "+pool.String(), s.Waiting, []string{"karpenter-iam", "karpenter"})
+		s = g.Uninstall(map[string]State{"system-nodes": Ready, "karpenter-iam": Ready, "karpenter": Ready, "platform-pool": pool, "istiod": Absent})
+		check(t, "nothing more while the pool is "+pool.String(), s.Delete, nil)
+		if s.Done {
+			t.Errorf("done while the pool is %s: %+v", pool, s)
+		}
+	}
+	s = g.Uninstall(map[string]State{"system-nodes": Ready, "karpenter-iam": Ready, "karpenter": Ready, "platform-pool": Absent, "istiod": Absent})
+	check(t, "the NodeProvisioner once the pool is gone", s.Delete, []string{"karpenter"})
+	check(t, "its IAM after it", s.Waiting, []string{"karpenter-iam"})
+}
+
+// An external node cannot wait for a bundle: it has nothing of its own to
+// be Ready with.
+func TestExternalRequiresNoBundle(t *testing.T) {
+	_, err := Build([]Node{{Name: "a"}, {Name: "b", Bundle: true, Requires: []string{"a"}}, {Name: "pool", External: true, Requires: []string{"b"}}})
+
+	if err == nil || !strings.Contains(err.Error(), "pool is made by the cluster and cannot require b, a bundle") {
 		t.Fatalf("err = %v", err)
 	}
 }

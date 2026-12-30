@@ -26,7 +26,11 @@ import (
 // A component on the pool is not made to require the NodeProvisioner
 // itself: as a component edge the old install path (component.PlanPlatform,
 // PlanTenant) would read it, and leave the component out whenever the
-// NodeProvisioner is (a cluster without IRSA).
+// NodeProvisioner is (a cluster without IRSA). The graph has the edge
+// instead: platform-pool requires the NodeProvisioner (component.Graph),
+// which only the walk reads; checkNodeProvisioner makes sure there is one.
+// The edges here leave it out, so a NodeProvisioner that requires the pool
+// is reported as such, not as a cycle.
 func checkInfrastructure(defs []component.Definition, onPool func(name string) bool) []Problem {
 	var problems []Problem
 	edges := requirementEdges(defs)

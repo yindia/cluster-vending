@@ -163,6 +163,13 @@ type PlatformPlan struct {
 	// writing the IAM (PROP-08 step 4d-2a) it tells this set's apply not
 	// to write what the walk writes. Nil: the IAM is applied as rendered.
 	IAMGate func(ctx context.Context, obj client.Object) sequence.Decision
+	// UsageGate, when set, is the Gate of every Usage the set renders whose
+	// user is a Release (attachment before release, release before
+	// release, between components): with the component walk on (PROP-08
+	// step 4d-2b) the engines write those of the components they walk
+	// (ComponentUsages) and this set's apply does not. Nil: applied as
+	// rendered.
+	UsageGate func(ctx context.Context, obj client.Object) sequence.Decision
 	// OrderByRequires: the component walk (PROP-08) orders the components,
 	// so a component waits for the components it requires only, never for
 	// a lower Sequence. The Usages that order the deletion are the same,
@@ -389,7 +396,7 @@ func PlatformSet(p PlatformPlan) sequence.Set {
 		last[c.Name] = previous
 	}
 	for _, u := range Usages(p.Namespace, p.ClusterPrefix, crossplane.ClusterLabels(p.TenantID, p.ClusterID), pairs) {
-		set = append(set, sequence.Item{Object: u})
+		set = append(set, sequence.Item{Object: u, Gate: p.UsageGate})
 	}
 	set = usagesAfterTheirUsers(set, nil)
 	// A Usage of a chart that is held back is held back with it: its user
@@ -417,6 +424,31 @@ func PlatformSet(p PlatformPlan) sequence.Set {
 		}
 	}
 	return set
+}
+
+// ComponentUsages are the Usages PlatformSet renders whose user is one of
+// c's Releases, in the set's order and exactly as it renders them: its
+// attachments before its first Release, the last Release of every
+// component it comes after (its requirements and the lower sequences)
+// before its first, each of its Releases before the next. The component
+// whose Release uses an object owns the Usage: Kubernetes collects it with
+// that Release, so it is written and released with the user (PROP-08 step
+// 4d-2b, the walk's engines).
+func (p PlatformPlan) ComponentUsages(c PlatformComponentPlan) []*protectionv1beta1.Usage {
+	own := map[string]bool{}
+	for _, name := range p.ReleaseObjectNames(c) {
+		own[name] = true
+	}
+	bare := p
+	bare.ReleaseGate, bare.IAMGate, bare.UsageGate = nil, nil, nil
+	var out []*protectionv1beta1.Usage
+	for _, item := range PlatformSet(bare) {
+		u, ok := item.Object.(*protectionv1beta1.Usage)
+		if ok && u.Spec.By != nil && u.Spec.By.ResourceRef != nil && u.Spec.By.Kind == HelmReleaseGVK.Kind && own[u.Spec.By.ResourceRef.Name] {
+			out = append(out, u)
+		}
+	}
+	return out
 }
 
 // afterUser is the Build of a Usage whose user is the Release by: the Usage

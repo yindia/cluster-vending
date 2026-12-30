@@ -139,3 +139,63 @@ func TestFailedRemovalRetriedWithDelete(t *testing.T) {
 		t.Errorf("retry = %+v", r)
 	}
 }
+
+// poolCatalog is a cluster whose platform pool requires the NodeProvisioner
+// (as component.Graph builds it): karpenter on the node group with its
+// IAM, a chart on the pool.
+func poolCatalog() ([]dag.Node, map[string]backend.Kind) {
+	nodes := []dag.Node{
+		{Name: "cluster", External: true},
+		{Name: "system-nodes", External: true, Requires: []string{"cluster"}},
+		{Name: "karpenter/cloud-resources", Requires: []string{"cluster"}},
+		{Name: "karpenter", Requires: []string{"system-nodes", "karpenter/cloud-resources"}},
+		{Name: "platform-pool", External: true, Requires: []string{"system-nodes", "karpenter"}},
+		{Name: "istiod", Requires: []string{"platform-pool"}},
+	}
+	return nodes, map[string]backend.Kind{"karpenter/cloud-resources": backend.KindCrossplane,
+		"karpenter": backend.KindHelm, "istiod": backend.KindHelm}
+}
+
+// Removing everything while the platform pool is present removes what runs
+// on it and holds the NodeProvisioner and its IAM, a failed one's retry
+// too; once the pool is Absent they go, the chart before its IAM.
+func TestThePlatformPoolHoldsTheNodeProvisioner(t *testing.T) {
+	fx := newFixture(t, poolCatalog)
+	fx.install()
+	for n := range fx.desired {
+		fx.remove(n)
+	}
+
+	res := fx.pass()
+	eq(t, "delete", res.Step.Delete, []string{"istiod"})
+	eq(t, "waiting", res.Step.Waiting, []string{"karpenter/cloud-resources", "karpenter"})
+	fx.settle()
+	fx.w.mem.Fail(fx.target, fx.removed["karpenter"])
+	fx.now = t0.Add(time.Hour)
+	for range 2 {
+		res = fx.pass()
+		eq(t, "nothing while the pool is present", res.Step.Delete, nil)
+		if res.Step.Done || fx.w.count("delete", "karpenter") != 0 {
+			t.Fatalf("done %v, karpenter deleted %d times while the pool is present", res.Step.Done, fx.w.count("delete", "karpenter"))
+		}
+	}
+	delete(fx.external, "platform-pool") // not observed: Unknown holds as well
+	res = fx.pass()
+	if fx.w.count("delete", "karpenter") != 0 {
+		t.Fatalf("karpenter deleted while the pool is Unknown: %+v", res.Step)
+	}
+
+	fx.external["platform-pool"] = dag.Absent
+	res = fx.pass()
+	if fx.w.count("delete", "karpenter") != 1 {
+		t.Fatalf("karpenter not deleted once the pool is gone: %+v", res.Step)
+	}
+	eq(t, "its IAM after it", res.Step.Waiting, []string{"karpenter/cloud-resources"})
+	fx.settle()
+	res = fx.pass()
+	eq(t, "then its IAM", res.Step.Delete, []string{"karpenter/cloud-resources"})
+	fx.settle()
+	if res = fx.pass(); !res.Step.Done {
+		t.Errorf("not done: %+v", res.Step)
+	}
+}

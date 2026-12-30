@@ -41,6 +41,11 @@ func comparableSet(entries []component.PlatformEntry, plan crossplaneaws.Platfor
 	why := map[string]string{}
 	for _, p := range plan.Components {
 		c, err := crossplanebackend.FromPlan(p)
+		if err == nil {
+			// Its Usages (PROP-08 step 4d-2b): the ones the platform
+			// apply renders whose user is one of its Releases.
+			c, err = crossplanebackend.WithUsages(c, plan.ClusterPrefix, plan.ComponentUsages(p))
+		}
 		if err != nil {
 			why[p.Name] = strings.TrimPrefix(err.Error(), "component "+p.Name+": ")
 			continue
@@ -254,6 +259,9 @@ func compareShadow(c shadowCompare) shadowReport {
 		case c.written[name]:
 			if below := c.notReadyBelow(name); below != "" {
 				r.order = append(r.order, fmt.Sprintf("%s: written while %s", name, below))
+			} else if held := c.notReadyBehind(name); held != "" {
+				r.byDesign = append(r.byDesign, fmt.Sprintf("%s: written while %s (the gate reads the infrastructure's state, the walk also what it requires)",
+					name, held))
 			} else if cloud := c.attachedBelow(name); cloud != "" {
 				r.byDesign = append(r.byDesign, fmt.Sprintf("%s: written while %s is %s (the gate waits for the role's attachments only, the walk for every object)",
 					name, cloud, c.state(cloud)))
@@ -386,10 +394,31 @@ func (c shadowCompare) notReadyBelow(name string) string {
 	return ""
 }
 
+// notReadyBehind is "r is State" for the first component name requires
+// only through an infrastructure node (the NodeProvisioner, which the
+// platform pool requires) that is not Ready; "" when all are. The gate
+// waits for the pool's state, which its pipeline reports Ready only once
+// Karpenter is, and not for Karpenter again: the walk waits for both.
+func (c shadowCompare) notReadyBehind(name string) string {
+	cut := map[string]bool{}
+	for _, b := range c.below(name) {
+		cut[b] = true
+	}
+	for _, b := range c.reach(name, true) {
+		if cut[b] || c.graph.Bundle(b) || c.graph.External(b) {
+			continue
+		}
+		if st := c.state(b); st != dag.Ready {
+			return fmt.Sprintf("%s is %s", b, st)
+		}
+	}
+	return ""
+}
+
 // rollingOutBelow reports whether a component name requires is Ready to
 // the walk and still rolling out to the gate.
 func (c shadowCompare) rollingOutBelow(name string, phases map[string]*cloudv1.PlatformComponent) bool {
-	return slices.ContainsFunc(c.below(name), func(b string) bool {
+	return slices.ContainsFunc(c.reach(name, true), func(b string) bool {
 		return c.state(b) == dag.Ready && phases[b].GetPhase() == cloudv1.ComponentPhase_COMPONENT_PHASE_INSTALLING
 	})
 }
@@ -402,11 +431,21 @@ func (c shadowCompare) state(name string) dag.State {
 	return c.result.Statuses[name].State
 }
 
-// below is every node name requires, directly or not, in graph order.
-func (c shadowCompare) below(name string) []string {
+// below is every node name requires, directly or not, in graph order, not
+// through an infrastructure node: what the gate orders a component after.
+// What the infrastructure requires (the platform pool the NodeProvisioner)
+// is notReadyBehind's.
+func (c shadowCompare) below(name string) []string { return c.reach(name, false) }
+
+// reach is every node name requires, directly or not, in graph order;
+// through the infrastructure nodes too when through.
+func (c shadowCompare) reach(name string, through bool) []string {
 	seen := map[string]bool{}
 	var visit func(string)
 	visit = func(n string) {
+		if n != name && c.graph.External(n) && !through {
+			return
+		}
 		for _, r := range c.graph.Requires(n) {
 			if !seen[r] {
 				seen[r] = true

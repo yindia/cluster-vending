@@ -27,7 +27,8 @@ const (
 )
 
 // shadowGraph is karpenter, then istio-base and istiod (which requires
-// it and the platform pool), and metrics with no edge.
+// it and the platform pool, which requires karpenter), and metrics with
+// no edge.
 func shadowGraph(t *testing.T) *dag.Graph {
 	t.Helper()
 	g, err := component.Graph([]component.Definition{
@@ -89,6 +90,13 @@ func TestCompareShadow(t *testing.T) {
 			components: []*cloudv1.PlatformComponent{phase("karpenter", ready, ""), phase("istio-base", ready, ""), phase("istiod", installing, ""), phase("metrics", ready, "")},
 			written:    []string{"istiod"},
 			want:       "order=[istiod: written while platform-pool is Progressing] state=[] ahead=[] design=[]"},
+		// The platform pool requires karpenter (component.Graph): the gate
+		// reads the pool's state, the walk waits for karpenter as well.
+		{name: "written while the NodeProvisioner behind a Ready pool is not Ready",
+			states:     map[string]dag.State{"karpenter": dag.Failed, "istio-base": dag.Ready, "istiod": dag.Progressing, "metrics": dag.Ready},
+			components: []*cloudv1.PlatformComponent{phase("karpenter", cloudv1.ComponentPhase_COMPONENT_PHASE_FAILED, ""), phase("istio-base", ready, ""), phase("istiod", installing, ""), phase("metrics", ready, "")},
+			written:    []string{"istiod"},
+			want:       "order=[] state=[] ahead=[] design=[istiod: written while karpenter is Failed (the gate reads the infrastructure's state, the walk also what it requires)]"},
 		{name: "held by an order the graph does not have",
 			states:     map[string]dag.State{"karpenter": dag.Progressing, "istio-base": dag.Absent, "istiod": dag.Absent, "metrics": dag.Ready},
 			components: []*cloudv1.PlatformComponent{phase("karpenter", installing, ""), phase("istio-base", pending, "waiting for karpenter"), phase("istiod", pending, ""), phase("metrics", ready, "")},
@@ -142,7 +150,7 @@ func planOf(name string, requires ...string) (component.PlatformEntry, crossplan
 // when all its members are; the catalog is read only for a requirement
 // that is no planned component.
 func TestComparableSet(t *testing.T) {
-	entries, plan := []component.PlatformEntry{}, crossplaneaws.PlatformPlan{}
+	entries, plan := []component.PlatformEntry{}, crossplaneaws.PlatformPlan{ClusterPrefix: "p"}
 	add := func(e component.PlatformEntry, p crossplaneaws.PlatformComponentPlan) {
 		entries, plan.Components = append(entries, e), append(plan.Components, p)
 	}
@@ -186,7 +194,7 @@ func TestComparableSet(t *testing.T) {
 		t.Errorf("catalog read %d times", reads)
 	}
 
-	if _, err := comparableSet(entries[:2], crossplaneaws.PlatformPlan{Components: plan.Components[:2]}, func() ([]component.Definition, error) {
+	if _, err := comparableSet(entries[:2], crossplaneaws.PlatformPlan{ClusterPrefix: "p", Components: plan.Components[:2]}, func() ([]component.Definition, error) {
 		return nil, errors.New("must not be read")
 	}); err != nil {
 		t.Errorf("catalog read with every requirement planned: %v", err)
@@ -297,7 +305,7 @@ func iamPlanOf(name, access string, requires ...string) (component.PlatformEntry
 // a role the definition asks for that the plan has not, are not
 // comparable, with what requires them.
 func TestComparableSetCloudResources(t *testing.T) {
-	entries, plan := []component.PlatformEntry{}, crossplaneaws.PlatformPlan{}
+	entries, plan := []component.PlatformEntry{}, crossplaneaws.PlatformPlan{ClusterPrefix: "p"}
 	add := func(e component.PlatformEntry, p crossplaneaws.PlatformComponentPlan) {
 		entries, plan.Components = append(entries, e), append(plan.Components, p)
 	}
@@ -352,7 +360,7 @@ func TestComparableSetDropsTheCloudNodeWithItsComponent(t *testing.T) {
 	e1, p1 := planOf("w")
 	p1.WaitsFor = "cluster.endpoint"
 	e2, p2 := iamPlanOf("dns", crossplaneaws.ComponentAccessPodIdentity, "w")
-	set, err := comparableSet([]component.PlatformEntry{e1, e2}, crossplaneaws.PlatformPlan{Components: []crossplaneaws.PlatformComponentPlan{p1, p2}},
+	set, err := comparableSet([]component.PlatformEntry{e1, e2}, crossplaneaws.PlatformPlan{ClusterPrefix: "p", Components: []crossplaneaws.PlatformComponentPlan{p1, p2}},
 		func() ([]component.Definition, error) { return nil, nil })
 	if err != nil {
 		t.Fatal(err)
@@ -457,7 +465,7 @@ func TestCompareShadowCloudResources(t *testing.T) {
 func TestIAMFailures(t *testing.T) {
 	_, dns := iamPlanOf("dns", crossplaneaws.ComponentAccessPodIdentity)
 	_, lb := iamPlanOf("lb", crossplaneaws.ComponentAccessPodIdentity)
-	plan := crossplaneaws.PlatformPlan{Components: []crossplaneaws.PlatformComponentPlan{dns, lb}}
+	plan := crossplaneaws.PlatformPlan{ClusterPrefix: "p", Components: []crossplaneaws.PlatformComponentPlan{dns, lb}}
 	role := crossplaneaws.ComponentRoleName(*dns.IAM)
 	views := []*cloudv1.ManagedResource{{Kind: "Role", Name: role, State: cloudv1.ManagedResourceState_MANAGED_RESOURCE_STATE_FAILED, Message: "denied"}}
 	got := iamFailures(plan, map[string]contract.Component{component.CloudResourcesNode("dns"): {}}, views)
@@ -470,7 +478,7 @@ func TestIAMFailures(t *testing.T) {
 // IAM renders is; a component without IAM, or with no attachment, is not.
 func TestAttachmentsReady(t *testing.T) {
 	_, dns := iamPlanOf("dns", crossplaneaws.ComponentAccessPodIdentity)
-	plan := crossplaneaws.PlatformPlan{Components: []crossplaneaws.PlatformComponentPlan{dns, {Name: "plain"}}}
+	plan := crossplaneaws.PlatformPlan{ClusterPrefix: "p", Components: []crossplaneaws.PlatformComponentPlan{dns, {Name: "plain"}}}
 	var attachments []string
 	for _, obj := range crossplaneaws.ComponentIAMResources(*dns.IAM) {
 		if _, ok := obj.(*awsiam.RolePolicyAttachment); ok {

@@ -146,8 +146,9 @@ func TestCarriedOverClusterResources(t *testing.T) {
 		}
 		_, isKey := obj.(*awskms.Key)
 		_, isAttachment := obj.(*awsiam.RolePolicyAttachment)
-		if (a[crossplaneaws.RetainAnnotation] == "true") != (isKey || isAttachment) {
-			t.Errorf("%T retained = %q: only the KMS key and the roles' policies are never deleted here", obj, a[crossplaneaws.RetainAnnotation])
+		_, isLogGroup := obj.(*awscwl.Group)
+		if (a[crossplaneaws.RetainAnnotation] == "true") != (isKey || isAttachment || isLogGroup) {
+			t.Errorf("%T retained = %q: only the KMS key, the roles' policies and the control plane's log group are never deleted here", obj, a[crossplaneaws.RetainAnnotation])
 		}
 	}
 	for _, obj := range objects {
@@ -219,10 +220,11 @@ func TestAdoptedRolesAreRetained(t *testing.T) {
 	}
 }
 
-// A cluster imported before the carried-over policy attachments were
-// retained has them stored without RetainAnnotation. Owned at takeover,
-// they are still kept: every one is an extra policy on a role the import
-// adopted, which other clusters may use too.
+// A cluster imported before the carried-over policy attachments and log
+// group were retained has them stored without RetainAnnotation. Owned at
+// takeover, they are still kept: every attachment is an extra policy on a
+// role the import adopted, which other clusters may use too, and the log
+// group holds the control plane's audit logs.
 func TestOwnCarriedOverKeepsAttachmentsStoredBeforeTheyWereRetained(t *testing.T) {
 	objects := crossplaneaws.CarriedOver(clusterPlan(), crossplaneaws.CarriedOverResources{
 		RoleNames:     map[string]string{"cluster-role": "tf-cluster", "node-role": "tf-node"},
@@ -238,14 +240,15 @@ func TestOwnCarriedOverKeepsAttachmentsStoredBeforeTheyWereRetained(t *testing.T
 
 		got := policies(t, obj)
 		_, attachment := obj.(*awsiam.RolePolicyAttachment)
+		_, logGroup := obj.(*awscwl.Group)
 		want := crossplaneaws.PolicyAll
-		if attachment {
+		if attachment || logGroup {
 			want = crossplaneaws.PolicyNoDelete
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("%T %s: policies %v, want %v", obj, obj.GetName(), got, want)
 		}
-		if attachment && obj.GetAnnotations()[crossplaneaws.RetainAnnotation] != "true" {
+		if (attachment || logGroup) && obj.GetAnnotations()[crossplaneaws.RetainAnnotation] != "true" {
 			t.Errorf("attachment %s is not marked retained: %v", obj.GetName(), obj.GetAnnotations())
 		}
 	}

@@ -175,6 +175,30 @@ type Adoption struct {
 	// created (EKS cannot change it); nil is true, what the platform
 	// creates clusters with.
 	BootstrapAdmin *bool `json:"bootstrapAdmin,omitempty"`
+	// AddonRoles are the IAM roles adopted add-ons already reach AWS with,
+	// by add-on name: they keep them instead of the platform's setup role
+	// (AddonRole).
+	AddonRoles map[string]AddonRole `json:"addonRoles,omitempty"`
+	// PlatformAdmin is the platform's provider role (the account's tenant
+	// role) when the imported cluster had no access entry for it: the
+	// cluster gets an admin access entry for it,
+	// "<prefix>-platform-admin", so the platform can reach the Kubernetes
+	// API (kubeconfig, Helm, the platform pool, live reads). Empty when the
+	// cluster had one (adopted with the other entries) and for a cluster
+	// the platform created (its creator is admin).
+	PlatformAdmin string `json:"platformAdmin,omitempty"`
+}
+
+// AddonRole is how an adopted add-on reaches AWS today, kept by the
+// takeover: through IRSA (ServiceAccountRoleARN, the add-on's
+// serviceAccountRoleArn; then it gets no Pod Identity setup), or through
+// the existing Pod Identity association of its setup's service account
+// (RoleName, RoleTrust: the role is adopted under its name, retained and
+// with its trust as found, and gets none of the platform's policies).
+type AddonRole struct {
+	ServiceAccountRoleARN string `json:"serviceAccountRoleArn,omitempty"`
+	RoleName              string `json:"roleName,omitempty"`
+	RoleTrust             string `json:"roleTrust,omitempty"`
 }
 
 // Imported reports whether the plan is of an imported cluster: it keeps the
@@ -284,6 +308,9 @@ func ClusterResources(p ClusterPlan) []client.Object {
 		entry := fmt.Sprintf("admin-%d", i+1)
 		out = append(out, b.accessEntry(entry, principal), b.accessPolicy(entry, principal))
 	}
+	if p.PlatformAdmin != "" {
+		out = append(out, b.accessEntry(PlatformAdminSuffix, p.PlatformAdmin), b.accessPolicy(PlatformAdminSuffix, p.PlatformAdmin))
+	}
 	out = append(out, b.accessEntries()...)
 	out = append(out, b.liveObjects()...)
 	if p.IdentityProvider != nil {
@@ -315,6 +342,11 @@ func ClusterResources(p ClusterPlan) []client.Object {
 	}
 	return out
 }
+
+// PlatformAdminSuffix names the admin access entry of the platform's
+// provider role on an imported cluster that had none
+// ("<prefix>-platform-admin", its policy "<prefix>-platform-admin-policy").
+const PlatformAdminSuffix = "platform-admin"
 
 type clusterBuilder struct{ p ClusterPlan }
 

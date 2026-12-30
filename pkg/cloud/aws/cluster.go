@@ -24,6 +24,7 @@ type EKSImportAPI interface {
 	DescribeAccessEntry(context.Context, *eks.DescribeAccessEntryInput, ...func(*eks.Options)) (*eks.DescribeAccessEntryOutput, error)
 	ListAssociatedAccessPolicies(context.Context, *eks.ListAssociatedAccessPoliciesInput, ...func(*eks.Options)) (*eks.ListAssociatedAccessPoliciesOutput, error)
 	ListPodIdentityAssociations(context.Context, *eks.ListPodIdentityAssociationsInput, ...func(*eks.Options)) (*eks.ListPodIdentityAssociationsOutput, error)
+	DescribePodIdentityAssociation(context.Context, *eks.DescribePodIdentityAssociationInput, ...func(*eks.Options)) (*eks.DescribePodIdentityAssociationOutput, error)
 	ListIdentityProviderConfigs(context.Context, *eks.ListIdentityProviderConfigsInput, ...func(*eks.Options)) (*eks.ListIdentityProviderConfigsOutput, error)
 	DescribeIdentityProviderConfig(context.Context, *eks.DescribeIdentityProviderConfigInput, ...func(*eks.Options)) (*eks.DescribeIdentityProviderConfigOutput, error)
 }
@@ -70,8 +71,11 @@ type Cluster struct {
 	PodIdentityAssociations []PodIdentityAssociation
 	IdentityProviderConfigs []IdentityProviderConfig
 	// OIDCProviderARN is the IAM OIDC provider of the cluster's issuer;
-	// empty when the account has none.
-	OIDCProviderARN string
+	// empty when the account has none. OIDCProviderUnreadable says why the
+	// providers could not be listed (then OIDCProviderARN is empty and
+	// unknown, not absent).
+	OIDCProviderARN        string
+	OIDCProviderUnreadable string
 	// LogGroup is the control plane's log group, nil when there is none.
 	LogGroup *LogGroup
 }
@@ -123,8 +127,15 @@ type AccessPolicy struct {
 	Namespaces       []string
 }
 
-// PodIdentityAssociation is an EKS Pod Identity association.
-type PodIdentityAssociation struct{ ID, Namespace, ServiceAccount string }
+// PodIdentityAssociation is an EKS Pod Identity association, with the IAM
+// role it gives the service account (Role, read from RoleARN; empty when
+// RoleUnreadable says why it could not be read).
+type PodIdentityAssociation struct {
+	ID, Namespace, ServiceAccount string
+	RoleARN                       string
+	Role                          Role
+	RoleUnreadable                string
+}
 
 // IdentityProviderConfig is an OIDC identity provider of the cluster.
 type IdentityProviderConfig struct {
@@ -161,7 +172,7 @@ func (c *Client) DiscoverCluster(ctx context.Context, access Access, region, nam
 // Calls: eks:DescribeCluster, ListNodegroups, DescribeNodegroup,
 // ListAddons, DescribeAddon, ListAccessEntries, DescribeAccessEntry,
 // ListAssociatedAccessPolicies, ListPodIdentityAssociations,
-// ListIdentityProviderConfigs, DescribeIdentityProviderConfig; iam:GetRole,
+// DescribePodIdentityAssociation, ListIdentityProviderConfigs, DescribeIdentityProviderConfig; iam:GetRole,
 // ListAttachedRolePolicies, ListOpenIDConnectProviders;
 // logs:DescribeLogGroups, ListTagsForResource; and, for the cluster's
 // additional security groups, those of clusterSecurityGroups.
@@ -186,7 +197,7 @@ func (t *Tenant) DiscoverCluster(ctx context.Context, name, defaultNodeGroup str
 			c.NodeRole = t.clusterRole(ctx, g.NodeRoleARN)
 		}
 	}
-	c.OIDCProviderARN = t.oidcProvider(ctx, c.OIDCIssuer)
+	c.OIDCProviderARN, c.OIDCProviderUnreadable = t.oidcProvider(ctx, c.OIDCIssuer)
 	if group, err := t.logGroup(ctx, "/aws/eks/"+name+"/cluster"); err == nil {
 		c.LogGroup = &group
 	}
@@ -386,12 +397,38 @@ func (t *Tenant) podIdentityAssociations(ctx context.Context, c *Cluster) error 
 			return translateEKS(err, "list pod identity associations")
 		}
 		for _, a := range page.Associations {
-			c.PodIdentityAssociations = append(c.PodIdentityAssociations, PodIdentityAssociation{ID: awssdk.ToString(a.AssociationId),
-				Namespace: awssdk.ToString(a.Namespace), ServiceAccount: awssdk.ToString(a.ServiceAccount)})
+			association, err := t.podIdentityAssociation(ctx, c.Name, a)
+			if err != nil {
+				return err
+			}
+			c.PodIdentityAssociations = append(c.PodIdentityAssociations, association)
 		}
 	}
 	sort.Slice(c.PodIdentityAssociations, func(i, j int) bool { return c.PodIdentityAssociations[i].ID < c.PodIdentityAssociations[j].ID })
 	return nil
+}
+
+// podIdentityAssociation describes an association for its role (the list
+// does not have it) and reads the role: an add-on that adopts the
+// association keeps it as it is.
+func (t *Tenant) podIdentityAssociation(ctx context.Context, cluster string, a ekstypes.PodIdentityAssociationSummary) (PodIdentityAssociation, error) {
+	out := PodIdentityAssociation{ID: awssdk.ToString(a.AssociationId), Namespace: awssdk.ToString(a.Namespace),
+		ServiceAccount: awssdk.ToString(a.ServiceAccount)}
+	described, err := t.eksImport.DescribePodIdentityAssociation(ctx, &eks.DescribePodIdentityAssociationInput{
+		ClusterName: awssdk.String(cluster), AssociationId: a.AssociationId})
+	if err != nil {
+		return out, translateEKS(err, "describe pod identity association "+out.ID)
+	}
+	if described.Association == nil || awssdk.ToString(described.Association.RoleArn) == "" {
+		return out, nil
+	}
+	out.RoleARN = awssdk.ToString(described.Association.RoleArn)
+	if role, err := t.role(ctx, out.RoleARN); err != nil {
+		out.RoleUnreadable = err.Error()
+	} else {
+		out.Role = role
+	}
+	return out, nil
 }
 
 func (t *Tenant) identityProviderConfigs(ctx context.Context, c *Cluster) error {
@@ -426,21 +463,22 @@ func (t *Tenant) identityProviderConfigs(ctx context.Context, c *Cluster) error 
 
 // oidcProvider is the ARN of the account's IAM OIDC provider for issuer
 // ("https://oidc.eks.<region>.amazonaws.com/id/<id>": the provider's ARN
-// ends with the issuer without its scheme); empty when there is none or
-// the providers cannot be listed.
-func (t *Tenant) oidcProvider(ctx context.Context, issuer string) string {
+// ends with the issuer without its scheme); empty when there is none.
+// When the providers cannot be listed the ARN is empty and unreadable says
+// why.
+func (t *Tenant) oidcProvider(ctx context.Context, issuer string) (arn, unreadable string) {
 	host := strings.TrimPrefix(issuer, "https://")
 	if host == "" {
-		return ""
+		return "", ""
 	}
 	out, err := t.iamImport.ListOpenIDConnectProviders(ctx, &iam.ListOpenIDConnectProvidersInput{})
 	if err != nil {
-		return ""
+		return "", translate(err, "list the IAM OIDC providers").Error()
 	}
 	for _, p := range out.OpenIDConnectProviderList {
 		if arn := awssdk.ToString(p.Arn); strings.HasSuffix(arn, ":oidc-provider/"+host) {
-			return arn
+			return arn, ""
 		}
 	}
-	return ""
+	return "", ""
 }

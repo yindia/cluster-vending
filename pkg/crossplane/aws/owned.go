@@ -40,11 +40,12 @@ func Own(obj client.Object) bool {
 
 // OwnCarriedOver is Own for a carried-over object of a taken-over cluster
 // (CarriedOver). Its policy attachments are the extra policies on the
-// roles the import adopted, which other clusters may use too: they are
-// always retained, also when stored by an import from before CarriedOver
-// marked them so.
+// roles the import adopted, which other clusters may use too, and its log
+// group holds the control plane's audit logs: they are always retained,
+// also when stored by an import from before CarriedOver marked them so.
 func OwnCarriedOver(obj client.Object) bool {
-	if _, ok := obj.(*awsiam.RolePolicyAttachment); ok {
+	switch obj.(type) {
+	case *awsiam.RolePolicyAttachment, *awscwl.Group:
 		a := maps.Clone(obj.GetAnnotations())
 		if a == nil {
 			a = map[string]string{}

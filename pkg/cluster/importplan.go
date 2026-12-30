@@ -47,6 +47,10 @@ type ImportInput struct {
 	// IAM role is PodIdentity: like an adopted add-on with a Pod Identity
 	// setup, they pull in the agent (WithPodIdentityAgent).
 	PodIdentityComponents []string
+	// PlatformPrincipal is the platform's provider role in the account
+	// (the role its ProviderConfig assumes): a cluster with no access entry
+	// for it gets an admin one at the takeover (Adoption.PlatformAdmin).
+	PlatformPrincipal string
 }
 
 // ImportPlan is what ImportCluster does with a discovered cluster.
@@ -102,7 +106,9 @@ const EKSAPIVersion = "eks.aws.m.upbound.io/v1beta1"
 //	WILL_CREATE   the platform adds it at the takeover (the kubeconfig
 //	              object, the platform components' IAM, the Pod
 //	              Identity agent when an adopted add-on or a component
-//	              needs it, ...)
+//	              needs it, an admin access entry for the platform's
+//	              provider role when the cluster has none, the IAM OIDC
+//	              provider when the cluster has none, ...)
 //	CARRIED_OVER  no spec field describes it (extra role policies, the OIDC
 //	              provider, the log group, the KMS key, identity provider
 //	              configs, other add-ons and pod identities, the control
@@ -113,7 +119,14 @@ const EKSAPIVersion = "eks.aws.m.upbound.io/v1beta1"
 //	              groups, default add-ons the cluster does not run as EKS
 //	              add-ons)
 //	BLOCKING      not expressible: a field EKS cannot change differs from
-//	              the render, or the spec is not valid
+//	              the render, the spec is not valid, the cluster is in
+//	              CONFIG_MAP authentication mode (no access entries), or a
+//	              role to adopt cannot be read
+//
+// An adopted add-on keeps how it reaches AWS (Adoption.AddonRoles): its
+// IRSA role (serviceAccountRoleArn), or the role of its service account's
+// existing Pod Identity association, adopted and retained instead of the
+// platform's setup role.
 func PlanImport(in ImportInput) ImportPlan {
 	p := &importPlanner{in: in}
 	d := in.Found
@@ -134,12 +147,20 @@ func PlanImport(in ImportInput) ImportPlan {
 		return p.plan
 	}
 	p.plan.Spec = spec
+	addonRoles := p.addonRoles(spec)
+	if p.plan.Blocked() {
+		return p.plan
+	}
 	p.plan.Adoption = crossplaneaws.Adoption{ClusterRoleName: d.Role.Name, ClusterRoleTrust: d.Role.AssumeRolePolicy,
 		NodeRoleName: d.NodeRole.Name, NodeRoleTrust: d.NodeRole.AssumeRolePolicy, ExternalNames: map[string]string{},
-		BootstrapAdmin: d.BootstrapAdmin, NodeGroup: nodePool(group, d.Version)}
+		BootstrapAdmin: d.BootstrapAdmin, NodeGroup: nodePool(group, d.Version), AddonRoles: addonRoles,
+		PlatformAdmin: p.platformAdmin()}
 	base := in.Base
 	base.Adoption = p.plan.Adoption
 	render := RenderPlan(spec, subnetIDs, base)
+	if spec.GetAws().GetIrsa() {
+		render.OIDCIssuer = d.OIDCIssuer
+	}
 	render.SubnetObjects = subnetObjects
 	// A takeover installs the platform components, Karpenter's queue, rules
 	// and node role among them (the reconciler's RenderPlan), unless it is
@@ -155,6 +176,76 @@ func PlanImport(in ImportInput) ImportPlan {
 type importPlanner struct {
 	in   ImportInput
 	plan ImportPlan
+	// addonRolesByObject are the roles adopted add-ons keep, by role object
+	// name; notes say more on an adopted object's plan line, by object name.
+	addonRolesByObject map[string]awscloud.Role
+	notes              map[string]string
+}
+
+// note adds detail to the plan line of the object named name.
+func (p *importPlanner) note(name, detail string) {
+	if p.notes == nil {
+		p.notes = map[string]string{}
+	}
+	p.notes[name] = detail
+}
+
+// addonRoles are what the spec's add-ons keep of how they reach AWS
+// (Adoption.AddonRoles; nil when none keeps anything): an add-on on IRSA
+// its serviceAccountRoleArn, one whose setup's service account has a Pod
+// Identity association with a role that role. A role that cannot be read
+// blocks: adopting it blind would rewrite its trust.
+func (p *importPlanner) addonRoles(spec *cloudv1.ClusterSpec) map[string]crossplaneaws.AddonRole {
+	d := p.in.Found
+	out := map[string]crossplaneaws.AddonRole{}
+	for _, a := range spec.GetAws().GetAddons() {
+		namespace, serviceAccount, roleObject, ok := crossplaneaws.AddonServiceAccount(p.in.Base.Prefix, a.GetName())
+		if !ok {
+			continue
+		}
+		addonObject := p.in.Base.Prefix + "-addon-" + a.GetName()
+		if i := slices.IndexFunc(d.Addons, func(f awscloud.Addon) bool { return f.Name == a.GetName() }); i >= 0 && d.Addons[i].ServiceAccountRoleARN != "" {
+			arn := d.Addons[i].ServiceAccountRoleARN
+			out[a.GetName()] = crossplaneaws.AddonRole{ServiceAccountRoleARN: arn}
+			p.note(addonObject, "keeps its IRSA role "+arn+" (serviceAccountRoleArn): no Pod Identity association is added for it")
+			continue
+		}
+		i := slices.IndexFunc(d.PodIdentityAssociations, func(pi awscloud.PodIdentityAssociation) bool {
+			return pi.Namespace == namespace && pi.ServiceAccount == serviceAccount
+		})
+		if i < 0 || d.PodIdentityAssociations[i].RoleARN == "" {
+			continue
+		}
+		assoc := d.PodIdentityAssociations[i]
+		if assoc.RoleUnreadable != "" || assoc.Role.Name == "" {
+			p.block("Role", assoc.RoleARN, fmt.Sprintf("the role of %s's pod identity association (%s/%s) cannot be read: %s",
+				a.GetName(), namespace, serviceAccount, assoc.RoleUnreadable))
+			continue
+		}
+		out[a.GetName()] = crossplaneaws.AddonRole{RoleName: assoc.Role.Name, RoleTrust: assoc.Role.AssumeRolePolicy}
+		if p.addonRolesByObject == nil {
+			p.addonRolesByObject = map[string]awscloud.Role{}
+		}
+		p.addonRolesByObject[roleObject] = assoc.Role
+		p.note(roleObject, fmt.Sprintf("the role of %s's existing Pod Identity association: the existing role is kept (its trust and policies as they are, none of the platform's added) and stays when the cluster is deleted", a.GetName()))
+		p.note(strings.TrimSuffix(roleObject, "-role")+"-identity", "keeps its existing role "+assoc.Role.Name)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// platformAdmin is the principal that gets an admin access entry at the
+// takeover (Adoption.PlatformAdmin): the platform's provider role, unless
+// the cluster has an entry for it (adopted with the others) or none is
+// known.
+func (p *importPlanner) platformAdmin() string {
+	principal := p.in.PlatformPrincipal
+	if principal == "" || slices.ContainsFunc(p.in.Found.AccessEntries, func(e awscloud.AccessEntry) bool { return e.PrincipalARN == principal }) {
+		return ""
+	}
+	return principal
 }
 
 func (p *importPlanner) line(apiVersion, kind, name, externalName, specPath string, d cloudv1.Disposition, detail string) {
@@ -178,12 +269,20 @@ func TransientStatus(status string) bool {
 	return true
 }
 
+// authModeConfigMap is the EKS authentication mode without access entries.
+const authModeConfigMap = "CONFIG_MAP"
+
 // preconditions checks what must hold before anything is derived and
 // returns the default node group.
 func (p *importPlanner) preconditions() awscloud.NodeGroup {
 	d := p.in.Found
 	if d.Status != crossplaneaws.EKSActive {
 		p.block("Cluster", d.Name, fmt.Sprintf("the EKS cluster is %s; it must be ACTIVE", d.Status))
+	}
+	if d.AuthenticationMode == authModeConfigMap {
+		p.block("Cluster", d.Name, "authentication mode CONFIG_MAP: EKS refuses access entries on such a cluster, and the platform needs them "+
+			"(its own admin access, Karpenter's nodes, the live reader); switch the cluster to API_AND_CONFIG_MAP "+
+			"(aws eks update-cluster-config --name "+d.Name+" --access-config authenticationMode=API_AND_CONFIG_MAP), then import it again")
 	}
 	if d.IPFamily != "" && d.IPFamily != "ipv4" {
 		p.block("Cluster", d.Name, "IP family "+d.IPFamily+": only IPv4 clusters are supported")
@@ -270,6 +369,12 @@ func (p *importPlanner) deriveSpec(zones []string) *cloudv1.ClusterSpec {
 		controlPlane.SecretsEncryption = &cloudv1.SecretsEncryption{KmsKeyArn: d.EncryptionKeyARN}
 	}
 	aws := &cloudv1.AwsClusterSpec{AccessConfig: &cloudv1.AwsAccessConfig{}, AdditionalSecurityGroupIds: d.SecurityGroupIDs}
+	// No IAM OIDC provider for the cluster's issuer: the takeover creates
+	// one (the platform's), so IRSA roles can be assumed. One it has is
+	// carried over; providers that could not be listed create nothing.
+	if d.OIDCIssuer != "" && d.OIDCProviderARN == "" && d.OIDCProviderUnreadable == "" {
+		aws.Irsa = ptr.To(true)
+	}
 	aws.AccessConfig.AuthenticationMode, _ = enumFor[cloudv1.AwsAuthenticationMode](d.AuthenticationMode)
 	if st, ok := enumFor[cloudv1.AwsSupportType](d.SupportType); ok {
 		aws.UpgradePolicy = &cloudv1.AwsUpgradePolicy{SupportType: st}
@@ -364,6 +469,9 @@ func (p *importPlanner) identities(prefix string, g awscloud.NodeGroup) crosspla
 	for _, a := range d.PodIdentityAssociations {
 		ids.PodIdentities[a.Namespace+"/"+a.ServiceAccount] = a.ID
 	}
+	for object, role := range p.addonRolesByObject {
+		ids.RoleNames[object] = role.Name
+	}
 	return ids
 }
 
@@ -398,15 +506,26 @@ func (p *importPlanner) adopt(render crossplaneaws.ClusterPlan, g awscloud.NodeG
 		}
 		p.plan.Objects = append(p.plan.Objects, obj)
 		disposition, detail := p.compare(u, g)
+		if note := p.notes[u.GetName()]; note != "" && disposition != cloudv1.Disposition_DISPOSITION_BLOCKING {
+			detail = strings.TrimPrefix(detail+"; "+note, "; ")
+		}
 		p.line(u.GetAPIVersion(), u.GetKind(), u.GetName(), name, "", disposition, detail)
 	}
 }
 
 // createDetail says why the takeover creates rendered: the Pod Identity
-// agent says what needs it.
+// agent says what needs it, the platform's access entry and the IAM OIDC
+// provider why the cluster needs them.
 func (p *importPlanner) createDetail(rendered *unstructured.Unstructured) string {
 	const added = "the platform adds it at the takeover"
-	if rendered.GetKind() != "Addon" {
+	prefix := p.in.Base.Prefix
+	switch {
+	case rendered.GetName() == prefix+"-"+crossplaneaws.PlatformAdminSuffix || rendered.GetName() == prefix+"-"+crossplaneaws.PlatformAdminSuffix+"-policy":
+		return "the platform's provider role " + p.plan.Adoption.PlatformAdmin + " has no access entry on the cluster: without one the platform " +
+			"cannot reach the Kubernetes API (kubeconfig, Helm, the platform pool, live reads); " + added + " with cluster-admin"
+	case rendered.GetKind() == "OpenIDConnectProvider":
+		return "the cluster has no IAM OIDC provider for its issuer: " + added + ", so IRSA roles (the platform components') can be assumed"
+	case rendered.GetKind() != "Addon":
 		return added
 	}
 	name, _, _ := unstructured.NestedString(rendered.Object, "spec", "forProvider", "addonName")
@@ -522,14 +641,21 @@ func (p *importPlanner) actual(rendered *unstructured.Unstructured, g awscloud.N
 				if a.ConfigurationValues != "" {
 					out["configurationValues"] = a.ConfigurationValues
 				}
+				if a.ServiceAccountRoleARN != "" {
+					out["serviceAccountRoleArn"] = a.ServiceAccountRoleARN
+				}
 				tags(a.Tags)
 			}
 		}
 	case "Role":
+		external := rendered.GetAnnotations()[crossplaneaws.ExternalNameAnnotation]
 		for _, role := range []awscloud.ClusterRole{d.Role, d.NodeRole} {
-			if role.Name != "" && role.Name == rendered.GetAnnotations()[crossplaneaws.ExternalNameAnnotation] {
+			if role.Name != "" && role.Name == external {
 				tags(role.Tags)
 			}
+		}
+		if role, ok := p.addonRolesByObject[rendered.GetName()]; ok {
+			tags(role.Tags)
 		}
 	case "AccessEntry":
 		principal, _, _ := unstructured.NestedString(rendered.Object, "spec", "forProvider", "principalArn")
@@ -610,7 +736,10 @@ func (p *importPlanner) carryOver(render crossplaneaws.ClusterPlan) {
 			continue
 		}
 		detail := ""
-		if obj.GetAnnotations()[crossplaneaws.RetainAnnotation] == "true" {
+		switch {
+		case u.GetKind() == "Group":
+			detail = "owned without Delete: it holds the control plane's audit logs, so it is kept when the cluster is deleted"
+		case obj.GetAnnotations()[crossplaneaws.RetainAnnotation] == "true":
 			detail = "owned without Delete: something else uses it too, or the platform cannot tell, so it stays when the cluster is deleted"
 		}
 		p.plan.Objects = append(p.plan.Objects, obj)

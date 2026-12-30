@@ -127,7 +127,10 @@ func (s *Reconciler) discoverImport(ctx context.Context, row *model.Cluster) (bo
 	}
 	plan := corecluster.PlanImport(corecluster.ImportInput{Found: found, Name: row.Name, NodeGroup: req.GetAws().GetDefaultNodeGroupName(),
 		NetworkID: network.ID, Region: network.Region, Subnets: corecluster.PrivateSubnets(views),
-		Base: s.Base(row, account), Scheme: s.deps.Kube.Scheme(), PodIdentityComponents: podIdentity})
+		Base: s.Base(row, account), Scheme: s.deps.Kube.Scheme(), PodIdentityComponents: podIdentity,
+		// The role the account's ProviderConfig assumes: the platform's
+		// identity on the cluster (ClusterAuth, Helm, live reads).
+		PlatformPrincipal: account.Identity})
 	before := *row
 	if err := s.planned(row, plan); err != nil {
 		*row = before

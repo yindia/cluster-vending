@@ -489,6 +489,38 @@ So the platform never adopts or deletes a Helm release or Karpenter object it
 did not create. A component the cluster runs under another release name is not
 detected: both installs run side by side.
 
+An adopted add-on keeps how it reaches AWS. If its service account already has
+a Pod Identity association with a role, the takeover adopts that role under its
+IAM name (`<prefix>-<short>-role`, external name the role's name), with its
+trust policy as found. The platform attaches none of its policies to it and
+never deletes it with the cluster. The association keeps pointing at it, and
+the plan's role line says the existing role is kept. An add-on on IRSA keeps its
+`serviceAccountRoleArn`, and gets no Pod Identity role or association. Only an
+add-on with neither gets the platform's setup role (`WillCreate`). If the role
+of an association cannot be read, the plan is `Blocking`. All of this is stored
+in the adoption (`addonRoles`).
+
+The platform needs Kubernetes access to a cluster someone else created:
+ClusterAuth, Helm, the platform pool and live reads all use the account's
+provider role. If the cluster has no access entry for that role, the plan
+creates one with cluster-admin (`<prefix>-platform-admin`, `WillCreate`, stored
+as `platformAdmin`). An entry the cluster has for it is adopted with its other
+entries. A cluster in `CONFIG_MAP` authentication mode is `Blocking`: EKS
+refuses access entries there, and the platform's own entry, Karpenter's node
+entry and the live reader need them. Switch it to `API_AND_CONFIG_MAP` and
+import it again.
+
+A cluster with no IAM OIDC provider for its issuer gets one at the takeover,
+under the platform's name (`<prefix>-oidc`, `WillCreate`), and its spec has
+`spec.aws.irsa` on, so IRSA roles work. A provider the cluster has is carried
+over as before. If the providers cannot be listed, none is planned.
+
+The control plane's log group a cluster was imported with is carried over
+without Delete: deleting the cluster keeps its audit logs. A log group stored
+by an older import without that mark is kept too. Log groups the platform
+creates (`spec.aws.control_plane_log_group`) are deleted with the cluster, as
+before.
+
 ### Ordering rules
 
 The engine applies a set in dependency order. These rules are conditions on

@@ -141,7 +141,8 @@ type CarriedOverResources struct {
 	// OIDCProviderARN is the IAM OIDC provider of the cluster's issuer.
 	OIDCProviderARN, OIDCIssuer string
 	// LogGroupName is the control plane's log group; its retention is 0
-	// when the logs never expire.
+	// when the logs never expire. It is never deleted with the cluster:
+	// it holds the control plane's audit logs, which outlive it.
 	LogGroupName          string
 	LogGroupRetentionDays int
 	// EncryptionKeyARN is the KMS key of the secrets encryption. It is
@@ -195,7 +196,7 @@ type PodIdentityPlan struct{ ID, Namespace, ServiceAccount string }
 //
 //	RolePolicyAttachment "<prefix>-<role>-x-<hash8>"   <role name>/<policy ARN> (retained)
 //	OpenIDConnectProvider "<prefix>-oidc"              its ARN
-//	Group "<prefix>-logs"                              the log group name
+//	Group "<prefix>-logs"                              the log group name (retained)
 //	Key "<prefix>-secrets-key"                         the key ID (retained)
 //	IdentityProviderConfig "<prefix>-idp-<hash8>"      the config's name
 //	Addon "<prefix>-addon-<name>"                      <cluster>:<add-on>
@@ -225,7 +226,7 @@ func CarriedOver(p ClusterPlan, c CarriedOverResources) []client.Object {
 		if c.LogGroupRetentionDays > 0 {
 			params.RetentionInDays = ptr.To(float64(c.LogGroupRetentionDays))
 		}
-		out = append(out, &awscwl.Group{ObjectMeta: b.carried(b.name("logs"), c.LogGroupName, false),
+		out = append(out, &awscwl.Group{ObjectMeta: b.carried(b.name("logs"), c.LogGroupName, true),
 			Spec: awscwl.GroupSpec{ManagedResourceSpec: b.observe(), ForProvider: params}})
 	}
 	if c.EncryptionKeyARN != "" {

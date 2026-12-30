@@ -70,11 +70,41 @@ func (b clusterBuilder) addons() []client.Object {
 		out = append(out, b.addon(a))
 	}
 	for _, a := range plans {
-		if setup, ok := addonCatalog.setups[a.Name]; ok {
+		setup, ok := addonCatalog.setups[a.Name]
+		if !ok {
+			continue
+		}
+		switch kept := b.p.AddonRoles[a.Name]; {
+		case kept.ServiceAccountRoleARN != "":
+			// On IRSA: the add-on keeps its role, no Pod Identity setup.
+		case kept.RoleName != "":
+			out = append(out, b.adoptedAddonSetup(setup, kept)...)
+		default:
 			out = append(out, b.addonSetup(a, setup)...)
 		}
 	}
 	return out
+}
+
+// AddonServiceAccount is the namespace and service account of an add-on's
+// setup (addons.yaml), which its pod identity association is for, and the
+// name of its role object ("<prefix>-<short>-role"); ok is false for an
+// add-on without a setup.
+func AddonServiceAccount(prefix, addon string) (namespace, serviceAccount, roleObject string, ok bool) {
+	s, ok := addonCatalog.setups[addon]
+	if !ok {
+		return "", "", "", false
+	}
+	return s.namespace, s.serviceAccount, prefix + "-" + s.short + "-role", true
+}
+
+// adoptedAddonSetup is the setup of an adopted add-on whose association
+// has a role of its own: that role, adopted under its IAM name (retained,
+// its trust as found, none of the platform's policies or hook objects),
+// and the association, referring to it.
+func (b clusterBuilder) adoptedAddonSetup(s addonSetup, kept AddonRole) []client.Object {
+	role := s.short + "-role"
+	return []client.Object{b.roleNamed(role, orDefault(kept.RoleTrust, trustPodIdentity), kept.RoleName), b.addonIdentity(s, role)}
 }
 
 func (b clusterBuilder) addon(a AddonPlan) *awseks.Addon {
@@ -89,6 +119,9 @@ func (b clusterBuilder) addon(a AddonPlan) *awseks.Addon {
 	}
 	if values := b.addonConfiguration(a); values != "" {
 		params.ConfigurationValues = ptr.To(values)
+	}
+	if arn := b.p.AddonRoles[a.Name].ServiceAccountRoleARN; arn != "" {
+		params.ServiceAccountRoleArn = ptr.To(arn)
 	}
 	return &awseks.Addon{ObjectMeta: b.meta(name), Spec: awseks.AddonSpec{ManagedResourceSpec: b.spec(), ForProvider: params}}
 }
@@ -105,14 +138,20 @@ func (b clusterBuilder) addonSetup(a AddonPlan, s addonSetup) []client.Object {
 	if s.hook != "" {
 		out = append(out, addonHooks[s.hook].objects(b, a, s, role)...)
 	}
+	return append(out, b.addonIdentity(s, role))
+}
+
+// addonIdentity is the pod identity association "<prefix>-<short>-identity"
+// of the setup's service account with the role object role.
+func (b clusterBuilder) addonIdentity(s addonSetup, role string) *awseks.PodIdentityAssociation {
 	name := b.name(s.short + "-identity")
-	return append(out, &awseks.PodIdentityAssociation{
+	return &awseks.PodIdentityAssociation{
 		ObjectMeta: b.meta(name),
 		Spec: awseks.PodIdentityAssociationSpec{ManagedResourceSpec: b.spec(), ForProvider: awseks.PodIdentityAssociationParameters_2{
 			Region: ptr.To(b.p.Region), ClusterNameRef: b.ref(b.p.Prefix), RoleArnRef: b.ref(b.name(role)),
 			Namespace: ptr.To(s.namespace), ServiceAccount: ptr.To(s.serviceAccount), Tags: b.tags(name),
 		}},
-	})
+	}
 }
 
 // attachmentSuffix names the attachment of the i-th managed policy:

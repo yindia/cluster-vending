@@ -3,6 +3,7 @@ package aws
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	awssdk "github.com/aws/aws-sdk-go-v2/aws"
@@ -96,6 +97,11 @@ func (importEKS) ListPodIdentityAssociations(context.Context, *eks.ListPodIdenti
 		{AssociationId: awssdk.String("a-1"), Namespace: awssdk.String("apps"), ServiceAccount: awssdk.String("api")}}}, nil
 }
 
+func (importEKS) DescribePodIdentityAssociation(_ context.Context, in *eks.DescribePodIdentityAssociationInput, _ ...func(*eks.Options)) (*eks.DescribePodIdentityAssociationOutput, error) {
+	return &eks.DescribePodIdentityAssociationOutput{Association: &ekstypes.PodIdentityAssociation{AssociationId: in.AssociationId,
+		Namespace: awssdk.String("apps"), ServiceAccount: awssdk.String("api"), RoleArn: awssdk.String(clusterRoleARN)}}, nil
+}
+
 func (importEKS) ListIdentityProviderConfigs(context.Context, *eks.ListIdentityProviderConfigsInput, ...func(*eks.Options)) (*eks.ListIdentityProviderConfigsOutput, error) {
 	return &eks.ListIdentityProviderConfigsOutput{IdentityProviderConfigs: []ekstypes.IdentityProviderConfig{
 		{Name: awssdk.String("okta"), Type: awssdk.String("oidc")}}}, nil
@@ -157,6 +163,10 @@ func TestDiscoverCluster(t *testing.T) {
 		len(c.IdentityProviderConfigs) != 1 || c.IdentityProviderConfigs[0].GroupsClaim != "groups" {
 		t.Errorf("pod identities %+v, identity providers %+v", c.PodIdentityAssociations, c.IdentityProviderConfigs)
 	}
+	// The association's role is read, to be kept by an add-on that adopts it.
+	if a := c.PodIdentityAssociations[0]; a.RoleARN != clusterRoleARN || a.Role.Name != "flow-logs" || a.Role.AssumeRolePolicy == "" || a.RoleUnreadable != "" {
+		t.Errorf("pod identity role = %+v", a)
+	}
 	if c.OIDCProviderARN != "arn:aws:iam::"+tenantAccount+":oidc-provider/oidc.eks.us-east-1.amazonaws.com/id/ABCDEF" {
 		t.Errorf("OIDC provider = %q, want the one of the cluster's issuer", c.OIDCProviderARN)
 	}
@@ -176,5 +186,26 @@ func TestDiscoverCluster(t *testing.T) {
 	c, err = importTenant(importEKS{}).DiscoverCluster(t.Context(), "tf", "nope")
 	if err != nil || c.NodeRole.Name != "" {
 		t.Errorf("unknown default node group: %v, node role %+v", err, c.NodeRole)
+	}
+}
+
+// deniedOIDC is importIAM that may not list the OIDC providers.
+type deniedOIDC struct{ importIAM }
+
+func (deniedOIDC) ListOpenIDConnectProviders(context.Context, *iam.ListOpenIDConnectProvidersInput, ...func(*iam.Options)) (*iam.ListOpenIDConnectProvidersOutput, error) {
+	return nil, errors.New("access denied")
+}
+
+// OIDC providers that cannot be listed are not "no provider": discovery
+// says why, so an import does not plan a second one.
+func TestDiscoverClusterOIDCProvidersUnreadable(t *testing.T) {
+	tenant := importTenant(importEKS{})
+	tenant.iamImport = deniedOIDC{}
+	c, err := tenant.DiscoverCluster(t.Context(), "tf", "default")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.OIDCProviderARN != "" || !strings.Contains(c.OIDCProviderUnreadable, "access denied") {
+		t.Errorf("OIDC provider %q, unreadable %q", c.OIDCProviderARN, c.OIDCProviderUnreadable)
 	}
 }

@@ -2,13 +2,13 @@ package cluster
 
 import (
 	"context"
-	"google.golang.org/protobuf/encoding/protojson"
 	"log/slog"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -187,7 +187,7 @@ func TestWalkOnPoolComponentsWaitForTheNodeProvisioner(t *testing.T) {
 	}
 
 	w.deployed(t, "karpenter")
-	row = w.pass(t, row)
+	w.pass(t, row)
 	if w.release(t, "base") == nil || w.release(t, "mesh") != nil {
 		t.Fatal("base not written once karpenter is Ready (or mesh before base)")
 	}

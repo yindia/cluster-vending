@@ -64,12 +64,12 @@ func ProviderOf(err error) (Name, bool) {
 // says (today the AWS rendering's inputs), and only the provider reads it.
 func DecodeSpec[T any](p Name, spec any) (T, error) {
 	switch s := spec.(type) {
-	case T:
-		return s, nil
 	case *T:
 		if s != nil {
 			return *s, nil
 		}
+	case T:
+		return s, nil
 	}
 	var zero T
 	return zero, Wrap(p, "decode spec", fmt.Errorf("%w: spec is %T, want %T", ErrInvalid, spec, zero))

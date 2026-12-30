@@ -117,7 +117,7 @@ func (w world) Settle(ctx context.Context) error {
 			r.SetFinalizers([]string{providerFinalizer})
 			deployed(r, 1)
 		}
-		if err := w.kube.Update(ctx, r); client.IgnoreNotFound(err) != nil {
+		if err := client.IgnoreNotFound(w.kube.Update(ctx, r)); err != nil {
 			return fmt.Errorf("settle %s: %w", r.GetName(), err)
 		}
 	}

@@ -205,17 +205,18 @@ func (h *Helm) Delete(ctx context.Context, t contract.Target, c contract.Compone
 	if err := h.releaseOrphans(ctx, orphans(owned, live)); err != nil {
 		return classify(fmt.Errorf("crossplane-helm: delete component %s: %w", c.Name, err))
 	}
-	for _, name := range deleteOrder(r.names, live) {
-		u := live[name]
-		if u.GetDeletionTimestamp() != nil {
-			return nil // wait until it is gone
-		}
-		ref := managed.Ref{APIVersion: crossplaneaws.HelmReleaseGVK.GroupVersion().String(),
-			Kind: crossplaneaws.HelmReleaseGVK.Kind, Namespace: t.Namespace, Name: name}
-		if err := (managed.Client{Kube: h.kube}).Delete(ctx, []managed.Ref{ref}); err != nil {
-			return classify(fmt.Errorf("crossplane-helm: delete component %s: %w", c.Name, err))
-		}
+	order := deleteOrder(r.names, live)
+	if len(order) == 0 {
 		return nil
+	}
+	name := order[0] // one at a time: the next once this one is gone
+	if live[name].GetDeletionTimestamp() != nil {
+		return nil // wait until it is gone
+	}
+	ref := managed.Ref{APIVersion: crossplaneaws.HelmReleaseGVK.GroupVersion().String(),
+		Kind: crossplaneaws.HelmReleaseGVK.Kind, Namespace: t.Namespace, Name: name}
+	if err := (managed.Client{Kube: h.kube}).Delete(ctx, []managed.Ref{ref}); err != nil {
+		return classify(fmt.Errorf("crossplane-helm: delete component %s: %w", c.Name, err))
 	}
 	return nil
 }

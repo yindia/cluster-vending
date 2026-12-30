@@ -11,15 +11,17 @@ import (
 
 // small is two add-ons on the node group and a chart on one of them.
 func small() ([]dag.Node, map[string]backend.Kind) {
-	return []dag.Node{
-			{Name: "cluster", External: true},
-			{Name: "system-nodes", External: true, Requires: []string{"cluster"}},
-			{Name: "vpc-cni", Requires: []string{"system-nodes"}},
-			{Name: "coredns", Requires: []string{"system-nodes"}},
-			{Name: "cert-manager", Requires: []string{"vpc-cni"}},
-		}, map[string]backend.Kind{
-			"vpc-cni": backend.KindAddon, "coredns": backend.KindAddon, "cert-manager": backend.KindHelm,
-		}
+	nodes := []dag.Node{
+		{Name: "cluster", External: true},
+		{Name: "system-nodes", External: true, Requires: []string{"cluster"}},
+		{Name: "vpc-cni", Requires: []string{"system-nodes"}},
+		{Name: "coredns", Requires: []string{"system-nodes"}},
+		{Name: "cert-manager", Requires: []string{"vpc-cni"}},
+	}
+	kinds := map[string]backend.Kind{
+		"vpc-cni": backend.KindAddon, "coredns": backend.KindAddon, "cert-manager": backend.KindHelm,
+	}
+	return nodes, kinds
 }
 
 // A failing Create backs off 1m, 2m, ... and is held until due; it is

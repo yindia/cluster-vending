@@ -110,19 +110,18 @@ func (g *Graph) Uninstall(observed map[string]State) Step {
 		if !present[name] {
 			continue
 		}
-		switch {
-		case observed[name] == Unknown:
+		switch observed[name] {
+		case Unknown:
 			s.Unknown = append(s.Unknown, name)
-			continue
-		case observed[name] == Failed:
+		case Failed:
 			s.Failed = append(s.Failed, name)
-			continue
+		default:
+			if g.requiredByPresent(name, holding) {
+				s.Waiting = append(s.Waiting, name)
+			} else {
+				s.Delete = append(s.Delete, name)
+			}
 		}
-		if g.requiredByPresent(name, holding) {
-			s.Waiting = append(s.Waiting, name)
-			continue
-		}
-		s.Delete = append(s.Delete, name)
 	}
 	s.Done = len(present) == 0
 	return s

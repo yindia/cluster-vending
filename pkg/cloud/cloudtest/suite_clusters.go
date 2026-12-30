@@ -15,12 +15,11 @@ var clusterChecks = []check{
 		return wantErr(p, "Observe", err, cloud.ErrNotFound)
 	}},
 	{cloud.CapClusters, "converge then observe", func(ctx context.Context, p cloud.Provider, h Harness) error {
-		_, err := clusterReady(ctx, p, h, h.Cluster("c"))
-		return err
+		return clusterReady(ctx, p, h, h.Cluster("c"))
 	}},
 	{cloud.CapClusters, "converge is idempotent", func(ctx context.Context, p cloud.Provider, h Harness) error {
 		in := h.Cluster("c")
-		if _, err := clusterReady(ctx, p, h, in); err != nil {
+		if err := clusterReady(ctx, p, h, in); err != nil {
 			return err
 		}
 		r, err := must[cloud.Clusters](p).Converge(ctx, in)
@@ -39,7 +38,7 @@ var clusterChecks = []check{
 	{cloud.CapClusters, "upgrade", checkUpgrade},
 	{cloud.CapClusters, "delete", func(ctx context.Context, p cloud.Provider, h Harness) error {
 		c, in := must[cloud.Clusters](p), h.Cluster("c")
-		if _, err := clusterReady(ctx, p, h, in); err != nil {
+		if err := clusterReady(ctx, p, h, in); err != nil {
 			return err
 		}
 		if err := deleted(ctx, p, h, "delete", func() (cloud.Progress, error) { return c.Delete(ctx, in.Ref) }); err != nil {
@@ -93,15 +92,15 @@ func catalog(ctx context.Context, p cloud.Provider, h Harness) (cloud.VersionCat
 
 // clusterReady converges in and observes it until Ready; every result is
 // consistent, and the Ready one runs the version asked for.
-func clusterReady(ctx context.Context, p cloud.Provider, h Harness, in cloud.ClusterInput) (cloud.ClusterResult, error) {
+func clusterReady(ctx context.Context, p cloud.Provider, h Harness, in cloud.ClusterInput) error {
 	c := must[cloud.Clusters](p)
 	var last cloud.ClusterResult
 	r, err := c.Converge(ctx, in)
 	if err != nil {
-		return r, fmt.Errorf("converge %s: %w", in.Ref, err)
+		return fmt.Errorf("converge %s: %w", in.Ref, err)
 	}
 	if err := consistent(r); err != nil {
-		return r, err
+		return err
 	}
 	err = until(ctx, p, h, "observe "+in.Ref.String(), func() (bool, error) {
 		var err error
@@ -111,20 +110,20 @@ func clusterReady(ctx context.Context, p cloud.Provider, h Harness, in cloud.Clu
 		return last.Ready, consistent(last)
 	})
 	if err != nil {
-		return last, err
+		return err
 	}
 	want := in.Version
 	if want == "" {
 		vc, err := catalog(ctx, p, h)
 		if err != nil {
-			return last, err
+			return err
 		}
 		want = vc.Default
 	}
 	if last.Version != want {
-		return last, fmt.Errorf("Ready cluster runs %q, want %q", last.Version, want)
+		return fmt.Errorf("the Ready cluster runs %q, want %q", last.Version, want)
 	}
-	return last, nil
+	return nil
 }
 
 // checkUpgrade: a Ready cluster converged at a newer version serves
@@ -134,7 +133,7 @@ func checkUpgrade(ctx context.Context, p cloud.Provider, h Harness) error {
 		return nil
 	}
 	in := h.Cluster("c")
-	if _, err := clusterReady(ctx, p, h, in); err != nil {
+	if err := clusterReady(ctx, p, h, in); err != nil {
 		return err
 	}
 	up := h.Upgrade(in)
@@ -213,7 +212,7 @@ var poolChecks = []check{
 func poolCluster(ctx context.Context, p cloud.Provider, h Harness) (cloud.NodePools, cloud.ClusterRef, error) {
 	in := h.Cluster("c")
 	if _, ok := cloud.As[cloud.Clusters](p); ok {
-		if _, err := clusterReady(ctx, p, h, in); err != nil {
+		if err := clusterReady(ctx, p, h, in); err != nil {
 			return nil, in.Ref, fmt.Errorf("the pools' cluster: %w", err)
 		}
 	}

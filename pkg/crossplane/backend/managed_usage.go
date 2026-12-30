@@ -60,8 +60,9 @@ func (u usage) named() []managed.Ref {
 // user). Not Ready: a Usage written before its user would never be
 // garbage-collected, and the object it protects could never be deleted.
 func (u usage) after() []sequence.Condition {
-	var out []sequence.Condition
-	for _, r := range u.named() {
+	named := u.named()
+	out := make([]sequence.Condition, 0, len(named))
+	for _, r := range named {
 		out = append(out, exists(r))
 	}
 	return out

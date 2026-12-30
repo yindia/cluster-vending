@@ -48,7 +48,7 @@ func TestAsFindsTheProviderItselfAndItsParts(t *testing.T) {
 
 func TestComposeSkipsNilParts(t *testing.T) {
 	p := Compose("x", nil, sweeper{})
-	if got := len(p.(Composite).Parts()); got != 1 {
+	if got := len(p.Parts()); got != 1 {
 		t.Errorf("parts = %d, want 1", got)
 	}
 }
@@ -60,7 +60,7 @@ func TestComposeCopiesItsParts(t *testing.T) {
 	if _, ok := As[Sweeper](p); !ok {
 		t.Error("changing the caller's slice changed the provider")
 	}
-	got := p.(Composite).Parts()
+	got := p.Parts()
 	got[0] = access{}
 	if _, ok := As[Sweeper](p); !ok {
 		t.Error("changing Parts' result changed the provider")

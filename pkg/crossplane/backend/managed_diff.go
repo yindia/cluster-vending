@@ -110,7 +110,7 @@ func dropped(want, live *unstructured.Unstructured) string {
 			continue
 		}
 		var owned map[string]any
-		if err := json.Unmarshal(entry.FieldsV1.Raw, &owned); err != nil {
+		if err := json.Unmarshal(entry.FieldsV1.GetRawBytes(), &owned); err != nil {
 			continue // unreadable: nothing to say
 		}
 		for _, top := range []string{"spec", "metadata"} {

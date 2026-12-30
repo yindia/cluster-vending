@@ -630,8 +630,8 @@ func (w *walked) report(components []*cloudv1.PlatformComponent) {
 		if !w.planned[name] {
 			continue
 		}
-		switch pc.GetPhase() {
-		case cloudv1.ComponentPhase_COMPONENT_PHASE_READY, cloudv1.ComponentPhase_COMPONENT_PHASE_DELETING:
+		if phase := pc.GetPhase(); phase == cloudv1.ComponentPhase_COMPONENT_PHASE_READY ||
+			phase == cloudv1.ComponentPhase_COMPONENT_PHASE_DELETING {
 			continue
 		}
 		why := w.held(name)

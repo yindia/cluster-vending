@@ -149,19 +149,19 @@ func (h Harness) valid(caps []string) error {
 	}
 	var missing []error
 	if needs(cloud.CapAccounts, cloud.CapNetworks, cloud.CapClusters) && h.Account.Valid() != nil {
-		missing = append(missing, fmt.Errorf("Account: %w", h.Account.Valid()))
+		missing = append(missing, fmt.Errorf("field Account: %w", h.Account.Valid()))
 	}
 	if needs(cloud.CapNetworks) && h.Network == nil {
-		missing = append(missing, errors.New("Network is required"))
+		missing = append(missing, errors.New("field Network is required"))
 	}
 	if needs(cloud.CapClusters, cloud.CapNodePools, cloud.CapWorkloadIdentity, cloud.CapAccess, cloud.CapSweeper) && h.Cluster == nil {
-		missing = append(missing, errors.New("Cluster is required"))
+		missing = append(missing, errors.New("field Cluster is required"))
 	}
 	if needs(cloud.CapNodePools) && (h.SystemPool.Valid() != nil || h.PlatformPool.Valid() != nil) {
-		missing = append(missing, errors.New("SystemPool and PlatformPool must be valid"))
+		missing = append(missing, errors.New("fields SystemPool and PlatformPool must be valid"))
 	}
 	if needs(cloud.CapWorkloadIdentity) && h.Identity == nil {
-		missing = append(missing, errors.New("Identity is required"))
+		missing = append(missing, errors.New("field Identity is required"))
 	}
 	if err := errors.Join(missing...); err != nil {
 		return fmt.Errorf("harness for %v: %w", caps, err)
@@ -223,16 +223,17 @@ func doneAtOnce(what string, del func() (cloud.Progress, error)) error {
 	return nil
 }
 
-// wantErr is an error unless err is p's and is want.
+// wantErr is an error unless err is p's and is want. The error it returns
+// quotes err and want but wraps neither: a failed check is not want.
 func wantErr(p cloud.Provider, what string, err, want error) error {
 	if err == nil {
-		return fmt.Errorf("%s: no error, want %v", what, want)
+		return fmt.Errorf("%s: no error, want %s", what, want.Error())
 	}
 	if name, ok := cloud.ProviderOf(err); !ok || name != p.Name() {
-		return fmt.Errorf("%s: error %q does not carry provider %s", what, err, p.Name())
+		return fmt.Errorf("%s: error %q does not carry provider %s", what, err.Error(), p.Name())
 	}
 	if !errors.Is(err, want) {
-		return fmt.Errorf("%s: error %q is not %v", what, err, want)
+		return fmt.Errorf("%s: error %q is not %s", what, err.Error(), want.Error())
 	}
 	return nil
 }

@@ -54,7 +54,8 @@ func (m *Managed) Status(ctx context.Context, t contract.Target, c contract.Comp
 			return st, nil
 		}
 	}
-	for _, u := range s.leftovers {
+	if len(s.leftovers) > 0 {
+		u := s.leftovers[0] // the first one is enough to say the component is not Ready
 		if u.GetDeletionTimestamp() != nil {
 			return progressing("%s %s to be deleted", u.GetKind(), u.GetName()), nil
 		}

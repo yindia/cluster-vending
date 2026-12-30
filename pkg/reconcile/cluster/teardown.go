@@ -132,8 +132,9 @@ func gaveUpOnAPI(t *cloudv1.ClusterTeardown) bool {
 		return true
 	case cloudv1.ClusterTeardownResult_CLUSTER_TEARDOWN_RESULT_TIMED_OUT:
 		return strings.Contains(t.GetMessage(), "("+apiUnreached)
+	default:
+		return false
 	}
-	return false
 }
 
 // timedOut ends the teardown after its timeout: the deletion goes on, and

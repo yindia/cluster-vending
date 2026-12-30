@@ -225,7 +225,7 @@ func (w *managedWorld) Settle(ctx context.Context) error {
 			}
 			reconciled(u)
 		}
-		if err := w.kube.Update(ctx, u); client.IgnoreNotFound(err) != nil {
+		if err := client.IgnoreNotFound(w.kube.Update(ctx, u)); err != nil {
 			return fmt.Errorf("settle %s %s: %w", u.GetKind(), u.GetName(), err)
 		}
 	}

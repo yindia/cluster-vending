@@ -3,11 +3,12 @@ package cluster
 import (
 	"errors"
 	"fmt"
-	awsiam "github.com/upbound/provider-aws/v2/apis/namespaced/iam/v1beta1"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+
+	awsiam "github.com/upbound/provider-aws/v2/apis/namespaced/iam/v1beta1"
 
 	"github.com/yindia/cluster-vending/pkg/component"
 	contract "github.com/yindia/cluster-vending/pkg/component/backend"

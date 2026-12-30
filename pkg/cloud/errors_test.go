@@ -22,7 +22,7 @@ func TestWrap(t *testing.T) {
 		t.Errorf("without op: %q", got)
 	}
 	// Wrapping again for the same provider does not repeat it.
-	if again := Wrap("aws", "clusters", err); again != err {
+	if again := Wrap("aws", "clusters", err); again.Error() != err.Error() {
 		t.Errorf("re-wrap = %q", again)
 	}
 	// A cause wrapped by the caller still carries the provider.
@@ -33,8 +33,9 @@ func TestWrap(t *testing.T) {
 		t.Error("ProviderOf a plain error: true")
 	}
 	// Another provider's error is wrapped, not passed through.
-	if other := Wrap("gcp", "", err); other == err {
-		t.Error("another provider's error was not wrapped")
+	other := Wrap("gcp", "", err)
+	if name, ok := ProviderOf(other); !ok || name != "gcp" || !errors.Is(other, err) {
+		t.Errorf("another provider's error was not wrapped: %q", other)
 	}
 }
 

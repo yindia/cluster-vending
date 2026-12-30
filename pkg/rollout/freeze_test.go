@@ -29,9 +29,6 @@ func TestPlatformFreeze(t *testing.T) {
 	if d := rowOf(t, res, "dev"); d.Gate != nil && d.Gate.Code == upgrade.GateFrozen {
 		t.Errorf("dev is let through, gate %+v", d.Gate)
 	}
-	if Freeze(in.Holds, now) == nil {
-		t.Error("Freeze: the platform is frozen")
-	}
 	if got := HoldTarget(freeze.Spec); got != "the platform" {
 		t.Errorf("HoldTarget = %q", got)
 	}

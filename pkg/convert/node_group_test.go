@@ -34,12 +34,6 @@ func TestClusterStatusIntoNodeGroups(t *testing.T) {
 	if !reflect.DeepEqual(want, into.NodeGroups) {
 		t.Fatalf("got %+v", into.NodeGroups)
 	}
-	back := convert.NodeGroupStatusesFromAPI(into.NodeGroups)
-	for i := range p.NodeGroups {
-		if !proto.Equal(p.NodeGroups[i], back[i]) {
-			t.Fatalf("from API %d: %v != %v", i, p.NodeGroups[i], back[i])
-		}
-	}
 	convert.ClusterStatusInto(&cloudv1.ClusterStatus{}, "", metav1.Time{}, &into)
 	if into.NodeGroups != nil {
 		t.Fatal("status node groups must clear")

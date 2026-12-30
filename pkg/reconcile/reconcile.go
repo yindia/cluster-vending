@@ -61,7 +61,7 @@ type Deps struct {
 	RenderTarget  int64
 	RenderRollout []string
 	// The AWS lookups are what the reconcilers look the cloud up
-	// with (management.WithAWS). Only what reconciles has them: the API
+	// with (management.WithAWSClient). Only what reconciles has them: the API
 	// handlers are built without, and make no AWS call.
 	//
 	// AWSDiscovery looks the VPC of an imported network up; nil: the

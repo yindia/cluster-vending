@@ -145,13 +145,3 @@ func window(next time.Time) string {
 	}
 	return "outside the maintenance window; it opens " + next.UTC().Format("Mon 2 Jan 15:04") + " UTC"
 }
-
-// Blocks reports whether any gate blocks the upgrade.
-func Blocks(gates []Gate) bool {
-	for _, g := range gates {
-		if g.Blocking {
-			return true
-		}
-	}
-	return false
-}

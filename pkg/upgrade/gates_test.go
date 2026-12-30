@@ -80,18 +80,6 @@ func TestCheck(t *testing.T) {
 			if !reflect.DeepEqual(got, tt.want) {
 				t.Fatalf("Check() =\n%+v\nwant\n%+v", got, tt.want)
 			}
-			if Blocks(got) != (len(tt.want) > 0) {
-				t.Fatalf("Blocks() = %v with gates %+v", Blocks(got), got)
-			}
 		})
-	}
-}
-
-func TestBlockedIgnoresWarnings(t *testing.T) {
-	if Blocks([]Gate{{Code: "WARNING", Message: "only a warning"}}) {
-		t.Fatal("a gate that does not block blocks")
-	}
-	if Blocks(nil) {
-		t.Fatal("no gates blocks")
 	}
 }

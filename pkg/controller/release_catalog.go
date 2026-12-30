@@ -10,17 +10,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cloudv1alpha1 "github.com/yindia/cluster-vending/api/v1alpha1"
-	"github.com/yindia/cluster-vending/pkg/catalog"
 	"github.com/yindia/cluster-vending/pkg/component"
 	platform "github.com/yindia/cluster-vending/pkg/reconcile"
 	"github.com/yindia/cluster-vending/pkg/release"
 )
-
-// pinValueProblems reports the component pins of a release whose values
-// are unusable (catalog.PinValueProblems).
-func pinValueProblems(content cloudv1alpha1.ReleaseContent) []string {
-	return catalog.PinValueProblems(content)
-}
 
 // releasePins is a release's component pins as pkg/release takes them.
 func releasePins(name string, content cloudv1alpha1.ReleaseContent) release.Release {

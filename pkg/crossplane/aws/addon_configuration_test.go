@@ -77,26 +77,3 @@ func TestNetworkPolicyLeavesUnreadableConfigurationAlone(t *testing.T) {
 		}
 	}
 }
-
-func TestNetworkPolicyEnforced(t *testing.T) {
-	tests := []struct {
-		name   string
-		values string
-		want   bool
-	}{
-		{name: "the platform's render", values: `{"enableNetworkPolicy":"true","nodeAgent":{"enabled":true}}`, want: true},
-		{name: "EKS's spelling of true", values: `{"enableNetworkPolicy":"TRUE"}`, want: true},
-		{name: "the node agent off", values: `{"enableNetworkPolicy":"true","nodeAgent":{"enabled":false}}`},
-		{name: "off", values: `{"enableNetworkPolicy":"false"}`},
-		{name: "unset", values: `{"env":{}}`},
-		{name: "none", values: ""},
-		{name: "unreadable", values: "{"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := crossplaneaws.NetworkPolicyEnforced(tt.values); got != tt.want {
-				t.Errorf("NetworkPolicyEnforced(%q) = %t, want %t", tt.values, got, tt.want)
-			}
-		})
-	}
-}

@@ -31,7 +31,7 @@ import (
 // record status-only (Clusters.SetRollout), and only when it changes.
 
 // finishUpgrades moves the record of each upgrade the rollout started on
-// the channel that ended (rollout.Finish) and puts the new record on in's
+// the channel that ended (rollout.FinishHeld) and puts the new record on in's
 // copy, so the plan that follows counts it.
 func (r *RolloutReconciler) finishUpgrades(ctx context.Context, channel string, in *rollout.Input, now time.Time) {
 	for i := range in.Clusters {

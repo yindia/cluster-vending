@@ -48,14 +48,9 @@ type Verifier struct {
 	now     func() time.Time
 }
 
-// VerifierOption adjusts a Verifier.
+// VerifierOption adjusts a Verifier (the tests set its clock and HTTP
+// client, export_test.go).
 type VerifierOption func(*Verifier)
-
-// WithHTTPClient sets the client that reads discovery documents and keys.
-func WithHTTPClient(c *http.Client) VerifierOption { return func(v *Verifier) { v.client = c } }
-
-// WithClock sets the clock tokens are checked against.
-func WithClock(now func() time.Time) VerifierOption { return func(v *Verifier) { v.now = now } }
 
 // NewVerifier is a Verifier of a resolved configuration (Config.Resolved).
 func NewVerifier(cfg Config, opts ...VerifierOption) *Verifier {

@@ -38,7 +38,8 @@ type S3API interface {
 
 var _ S3API = (*s3.Client)(nil)
 
-// Defaults of the bounds; each is an option.
+// Defaults of the bounds. WithTimeout changes the timeout; the tests also
+// change the others (export_test.go).
 const (
 	// DefaultMaxBytes bounds an object's size uncompressed, written and read
 	// (16 MiB).
@@ -61,14 +62,8 @@ type options struct {
 // Option configures a Writer or a Reader.
 type Option func(*options)
 
-// WithMaxBytes sets the bound of an object's size uncompressed.
-func WithMaxBytes(n int) Option { return func(o *options) { o.maxBytes = n } }
-
 // WithTimeout sets the bound of one call (a read; a write's each object).
 func WithTimeout(d time.Duration) Option { return func(o *options) { o.timeout = d } }
-
-// WithCacheEntries sets how many objects the reader's own cache keeps.
-func WithCacheEntries(n int) Option { return func(o *options) { o.cacheEntries = n } }
 
 // WithCache makes the reader use cache, shared with other readers: the API
 // server builds a reader per account (each has its own S3 client) over one

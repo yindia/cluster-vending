@@ -161,19 +161,11 @@ func TestPrintRollouts(t *testing.T) {
 	}
 }
 
-func TestParseChannelAndTier(t *testing.T) {
+func TestParseChannel(t *testing.T) {
 	if c, err := parseChannel("--channel", " Stable "); err != nil || c != stable {
 		t.Errorf("stable = %v, %v", c, err)
 	}
 	if _, err := parseChannel("--channel", "edge"); err == nil || !strings.Contains(err.Error(), "alpha, beta or stable") {
 		t.Errorf("edge: %v", err)
-	}
-	for in, want := range map[string]cloudv1.ClusterTier{"": cloudv1.ClusterTier_CLUSTER_TIER_UNSPECIFIED, "2": tier2, "Tier0": tier0} {
-		if got, err := parseTier(in); err != nil || got != want {
-			t.Errorf("tier %q = %v, %v; want %v", in, got, err, want)
-		}
-	}
-	if _, err := parseTier("3"); err == nil {
-		t.Error("tier 3 is refused")
 	}
 }

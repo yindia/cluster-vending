@@ -14,14 +14,6 @@ import (
 	"github.com/yindia/cluster-vending/pkg/reconcile"
 )
 
-// Workloads is reconcile.Workloads with the kubeconfig Secrets of the
-// management cluster, read with c (at the API server: the controller may
-// get them in tenant namespaces only), on a WorkloadCache of its own. A
-// kubeconfig that would run a command is refused (deprecation.RESTConfig).
-func Workloads(c client.Reader) reconcile.Workloads {
-	return NewWorkloadCache(c, WorkloadCacheOptions{})
-}
-
 // HelmStorage is the Helm release records of the workload cluster, and
 // for a recovery Helm itself (reconcile.HelmOperator), on its cached
 // client.
@@ -45,10 +37,8 @@ const (
 	helmOwner           = "helm"
 )
 
-// HelmStorageOf is the Helm release records (Secrets) of the cluster c
+// helmStorage is the Helm release records (Secrets) of the cluster c
 // talks to.
-func HelmStorageOf(c client.Client) reconcile.HelmStorage { return helmStorage{c: c} }
-
 type helmStorage struct{ c client.Client }
 
 func (h helmStorage) Records(ctx context.Context, namespace, release string) ([]reconcile.HelmRecord, error) {

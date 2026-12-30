@@ -30,7 +30,7 @@ func TestReportSemantics(t *testing.T) {
 	p.Summary.Incomplete = false
 	p.Summary.Notices = nil
 	u := obj(t, `{"apiVersion":"wgpolicyk8s.io/v1alpha2","kind":"PolicyReport","metadata":{"name":"r","namespace":"apps"},"scope":{"apiVersion":"v1","kind":"Pod","namespace":"apps","name":"pod"},"results":[{"policy":"bare","source":"kyverno","result":"fail","message":"failed"},{"policy":"apps/namespaced","source":"kyverno","result":"warn"},{"policy":"apps/cel","source":"KyvernoNamespacedValidatingPolicy","result":"error"},{"policy":"vap","source":"ValidatingAdmissionPolicy","result":"fail","resources":[{"name":"one"},{"name":"two"}]},{"result":"pass"},{"result":"skip"},{"source":"future","policy":"unknown","result":"fail"},{"result":"future-result"}]}`)
-	report(p, u)
+	reportLimit(p, u, MaxRows)
 	if len(p.Violations) != 6 {
 		t.Fatalf("rows = %v", p.Violations)
 	}
@@ -75,7 +75,7 @@ func TestKyvernoPolicySideEvents(t *testing.T) {
 }
 func TestGatekeeperAndTTL(t *testing.T) {
 	p := Empty("")
-	constraint(p, obj(t, `{"apiVersion":"constraints.gatekeeper.sh/v1beta1","kind":"RequiredLabels","metadata":{"name":"labels"},"status":{"totalViolations":4,"violations":[{"kind":"Pod","name":"bad","enforcementAction":"new"}]}}`))
+	constraintLimit(p, obj(t, `{"apiVersion":"constraints.gatekeeper.sh/v1beta1","kind":"RequiredLabels","metadata":{"name":"labels"},"status":{"totalViolations":4,"violations":[{"kind":"Pod","name":"bad","enforcementAction":"new"}]}}`), MaxRows)
 	if len(p.Violations) != 1 || !p.Summary.Truncated || !p.Summary.Incomplete || p.Violations[0].Enforcement != "unknown" || p.Violations[0].ObservedAt != nil {
 		t.Fatal(p)
 	}

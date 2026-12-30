@@ -19,9 +19,6 @@ import (
 //go:embed addons.yaml
 var addonsFile []byte
 
-// AddonCatalogFile is addons.yaml as shipped.
-func AddonCatalogFile() []byte { return slices.Clone(addonsFile) }
-
 // addonCatalog is addons.yaml, read when the package loads: a file that
 // does not pass ParseAddonCatalog stops the binary (and every test) at
 // start.
@@ -30,10 +27,6 @@ var addonCatalog = mustParseAddonCatalog(addonsFile)
 // DefaultAddons are the EKS add-ons every cluster gets, in install order
 // (default: true in addons.yaml).
 var DefaultAddons = addonCatalog.Defaults()
-
-// KnownAddons are the EKS add-ons the platform knows (addons.yaml), in
-// its order: the names the API accepts.
-func KnownAddons() []string { return addonCatalog.Names() }
 
 // ImportableAddons are the known add-ons an imported cluster's spec can
 // hold: those whose setup takes nothing from the spec that an import

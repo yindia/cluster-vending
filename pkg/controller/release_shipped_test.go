@@ -70,7 +70,7 @@ func TestValidateReleaseChecksPinValues(t *testing.T) {
 		content := DefaultRelease().Spec.Content
 		content.Kubernetes[0].Components = []cloudv1alpha1.ComponentPin{{Name: "karpenter", Version: "1.15.1",
 			Values: &runtime.RawExtension{Raw: []byte(tc.values)}}}
-		got := strings.Join(pinValueProblems(content), "; ")
+		got := strings.Join(shipped.PinValueProblems(content), "; ")
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
 			t.Errorf("%s: problems %q, want %q", tc.values, got, tc.want)
 		}

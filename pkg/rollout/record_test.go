@@ -100,7 +100,7 @@ func TestFinish(t *testing.T) {
 			c.Status.Rollout = record(cloudv1alpha1.ClusterRolloutInProgress, "1.35", "1.36", now.Add(-10*time.Minute))
 			tt.mutate(&c)
 
-			got := Finish(&c, now, timeout)
+			got := FinishHeld(&c, now, timeout, false)
 
 			switch {
 			case tt.want == "" && got != nil:
@@ -114,7 +114,7 @@ func TestFinish(t *testing.T) {
 		})
 	}
 	idle := cluster("idle", cloudv1alpha1.ClusterTier2, "1.35")
-	if Finish(&idle, now, timeout) != nil {
+	if FinishHeld(&idle, now, timeout, false) != nil {
 		t.Error("a cluster with no upgrade in progress has nothing to finish")
 	}
 }
@@ -130,24 +130,24 @@ func TestFinishClosesARecordTheClusterReachedOtherwise(t *testing.T) {
 			c := cluster("c", cloudv1alpha1.ClusterTier2, "1.36")
 			c.Status.Rollout = record(result, "1.35", "1.36", now.Add(-time.Hour))
 
-			got := Finish(&c, now, timeout)
+			got := FinishHeld(&c, now, timeout, false)
 
 			if got == nil || got.Result != cloudv1alpha1.ClusterRolloutSucceeded || got.FinishTime == nil ||
 				!strings.Contains(got.Message, "reached by an update") {
-				t.Fatalf("Finish = %+v, want Succeeded, finished now, saying it was reached by an update", got)
+				t.Fatalf("FinishHeld = %+v, want Succeeded, finished now, saying it was reached by an update", got)
 			}
 		})
 	}
 
 	behind := cluster("behind", cloudv1alpha1.ClusterTier2, "1.35")
 	behind.Status.Rollout = record(cloudv1alpha1.ClusterRolloutPending, "1.35", "1.36", now.Add(-time.Hour))
-	if got := Finish(&behind, now, timeout); got != nil {
+	if got := FinishHeld(&behind, now, timeout, false); got != nil {
 		t.Errorf("a pending record of a cluster still behind was closed: %+v", got)
 	}
 	upgradingNow := cluster("upgrading", cloudv1alpha1.ClusterTier2, "1.36")
 	upgradingNow.Status.Rollout = record(cloudv1alpha1.ClusterRolloutPending, "1.35", "1.36", now.Add(-time.Hour))
 	upgradingNow.Status.Upgrade = &cloudv1alpha1.ClusterUpgrade{Phase: "NodeGroups", ToVersion: "1.36"}
-	if got := Finish(&upgradingNow, now, timeout); got != nil {
+	if got := FinishHeld(&upgradingNow, now, timeout, false); got != nil {
 		t.Errorf("a pending record was closed while the cluster upgrades: %+v", got)
 	}
 }
@@ -338,7 +338,7 @@ func TestDeletingClusterLeavesTheRollout(t *testing.T) {
 	del := cluster("gone", cloudv1alpha1.ClusterTier2, "1.35")
 	del.Status.Phase = cloudv1alpha1.ClusterPhaseDeleting
 	del.Status.Rollout = record(cloudv1alpha1.ClusterRolloutInProgress, "1.35", "1.36", now.Add(-3*timeout))
-	if got := Finish(&del, now, timeout); got != nil {
+	if got := FinishHeld(&del, now, timeout, false); got != nil {
 		t.Errorf("a deleting cluster's record was finished: %+v", got)
 	}
 	res := Compute(input(del))

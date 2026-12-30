@@ -162,7 +162,7 @@ func Setup(mgr manager.Manager, d Deps) error {
 // The controller is what looks at the cloud. Its lookups start from its
 // own credentials (the AWS SDK's default chain: IRSA in production, keys
 // in the environment for local testing) and always assume the tenant role
-// of the account they read (management.WithAWS).
+// of the account they read (management.NewAWSClient, WithAWSClient).
 func Run(ctx context.Context, o Options) error {
 	logger := o.Logger
 	if logger == nil {

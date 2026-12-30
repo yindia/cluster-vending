@@ -580,17 +580,6 @@ func FreezeMessage(h *cloudv1alpha1.ReleaseHold) string {
 	return out
 }
 
-// Freeze is the active platform freeze among holds; nil when the
-// platform is not frozen.
-func Freeze(holds []cloudv1alpha1.ReleaseHold, now time.Time) *cloudv1alpha1.ReleaseHold {
-	for i := range holds {
-		if holds[i].Spec.Platform && Active(holds[i], now) {
-			return &holds[i]
-		}
-	}
-	return nil
-}
-
 // TenantNotReady names, by cluster ID, the clusters with an enabled tenant
 // component that is not Ready. A component being removed (Deleting) does
 // not count: it must not hold an upgrade back.

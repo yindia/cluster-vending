@@ -45,17 +45,3 @@ func parseChannel(flag, name string) (cloudv1.ReleaseChannel, error) {
 	}
 	return cloudv1.ReleaseChannel(v), nil
 }
-
-// parseTier is --tier (0, 1, 2, or tier0..tier2) as the contract's enum;
-// empty is every tier.
-func parseTier(s string) (cloudv1.ClusterTier, error) {
-	s = strings.TrimPrefix(strings.ToLower(strings.TrimSpace(s)), "tier")
-	if s == "" {
-		return cloudv1.ClusterTier_CLUSTER_TIER_UNSPECIFIED, nil
-	}
-	v, ok := cloudv1.ClusterTier_value["CLUSTER_TIER_"+s]
-	if !ok || v == 0 {
-		return 0, fmt.Errorf("--tier must be 0, 1 or 2, got %q", s)
-	}
-	return cloudv1.ClusterTier(v), nil
-}

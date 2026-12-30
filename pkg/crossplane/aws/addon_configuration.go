@@ -2,7 +2,6 @@ package aws
 
 import (
 	"encoding/json"
-	"strconv"
 
 	"sigs.k8s.io/yaml"
 )
@@ -59,31 +58,4 @@ func overlay(base, over map[string]any) map[string]any {
 		out[k] = overlay(baseMap, overMap)
 	}
 	return out
-}
-
-// VPCCNIAddon is the EKS add-on whose configuration decides whether
-// NetworkPolicy is enforced (by its node agent).
-const VPCCNIAddon = "vpc-cni"
-
-// NetworkPolicyEnforced reports whether a vpc-cni configurationValues
-// turns NetworkPolicy enforcement on: enableNetworkPolicy true (in any
-// spelling EKS's schema accepts) and the node agent not turned off.
-func NetworkPolicyEnforced(configurationValues string) bool {
-	if configurationValues == "" {
-		return false
-	}
-	var values struct {
-		EnableNetworkPolicy string `json:"enableNetworkPolicy"`
-		NodeAgent           *struct {
-			Enabled *bool `json:"enabled"`
-		} `json:"nodeAgent"`
-	}
-	if err := yaml.Unmarshal([]byte(configurationValues), &values); err != nil {
-		return false
-	}
-	on, err := strconv.ParseBool(values.EnableNetworkPolicy)
-	if err != nil || !on {
-		return false
-	}
-	return values.NodeAgent == nil || values.NodeAgent.Enabled == nil || *values.NodeAgent.Enabled
 }

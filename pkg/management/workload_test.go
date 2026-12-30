@@ -1,4 +1,4 @@
-package management_test
+package management
 
 import (
 	"testing"
@@ -10,7 +10,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/yindia/cluster-vending/pkg/management"
 	"github.com/yindia/cluster-vending/pkg/reconcile"
 )
 
@@ -34,7 +33,7 @@ func TestHelmStorage(t *testing.T) {
 		helmSecret("kyverno", "not-helm", map[string]string{"name": "kyverno"}),
 		helmSecret("kyverno", "odd", map[string]string{"owner": "helm", "name": "kyverno", "version": "two"}),
 	).Build()
-	storage := management.HelmStorageOf(c)
+	storage := helmStorage{c: c}
 
 	records, err := storage.Records(t.Context(), "kyverno", "kyverno")
 

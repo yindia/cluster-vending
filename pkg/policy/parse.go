@@ -45,12 +45,10 @@ func mode(action string) string {
 	}
 	return "unknown"
 }
-func report(p *cloudv1.ClusterPolicySnapshot, u *unstructured.Unstructured) {
-	reportLimit(p, u, MaxRows)
-}
 
-// reportLimit is report keeping at most max violations (a snapshot written
-// to the results bucket is bounded by its object size instead of MaxRows).
+// reportLimit adds the failed results of a policy report, keeping at most
+// max violations (a snapshot written to the results bucket is bounded by
+// its object size instead of MaxRows).
 func reportLimit(p *cloudv1.ClusterPolicySnapshot, u *unstructured.Unstructured, max int) {
 	for i, v := range items(u.Object, "results") {
 		m, ok := v.(map[string]any)
@@ -124,10 +122,6 @@ func reportLimit(p *cloudv1.ClusterPolicySnapshot, u *unstructured.Unstructured,
 		}
 	}
 }
-func constraint(p *cloudv1.ClusterPolicySnapshot, u *unstructured.Unstructured) {
-	constraintLimit(p, u, MaxRows)
-}
-
 func constraintLimit(p *cloudv1.ClusterPolicySnapshot, u *unstructured.Unstructured, max int) {
 	rows := items(u.Object, "status", "violations")
 	total, known, _ := unstructured.NestedInt64(u.Object, "status", "totalViolations")

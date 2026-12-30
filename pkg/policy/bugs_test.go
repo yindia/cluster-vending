@@ -133,12 +133,12 @@ func TestTrailingPassResultsDoNotTruncate(t *testing.T) {
 		return obj(t, `{"apiVersion":"wgpolicyk8s.io/v1alpha2","kind":"PolicyReport","metadata":{"name":"r"},"results":[`+strings.Join(rs, ",")+`]}`)
 	}
 	p := Empty("")
-	report(p, build(MaxRows))
+	reportLimit(p, build(MaxRows), MaxRows)
 	if len(p.Violations) != MaxRows || p.Summary.Truncated {
 		t.Fatalf("rows=%d truncated=%v", len(p.Violations), p.Summary.Truncated)
 	}
 	p = Empty("")
-	report(p, build(MaxRows+1))
+	reportLimit(p, build(MaxRows+1), MaxRows)
 	if !p.Summary.Truncated {
 		t.Fatal("dropped a real row without truncation")
 	}
@@ -156,7 +156,7 @@ func TestForgedGatekeeperFieldsAreClipped(t *testing.T) {
 		}
 	}
 	p := Empty("")
-	constraint(p, obj(t, fmt.Sprintf(`{"apiVersion":"constraints.gatekeeper.sh/v1beta1","kind":%q,"metadata":{"name":%q,"namespace":%q},"status":{"totalViolations":1,"auditTimestamp":"2026-11-19T00:00:00Z","violations":[{"kind":"Pod","name":"bad","group":%q,"version":%q}]}}`, huge, huge, huge, huge, huge)))
+	constraintLimit(p, obj(t, fmt.Sprintf(`{"apiVersion":"constraints.gatekeeper.sh/v1beta1","kind":%q,"metadata":{"name":%q,"namespace":%q},"status":{"totalViolations":1,"auditTimestamp":"2026-11-19T00:00:00Z","violations":[{"kind":"Pod","name":"bad","group":%q,"version":%q}]}}`, huge, huge, huge, huge, huge)), MaxRows)
 	v := p.Violations[0]
 	if len(v.Policy.Kind) > 128 || len(v.Policy.Name) > 253 || len(v.Policy.Namespace) > 63 || len(v.Policy.ApiVersion) > 128 || len(v.Resource.ApiVersion) > 128 {
 		t.Fatal("constraint fields unclipped")

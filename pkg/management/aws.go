@@ -11,26 +11,11 @@ import (
 	"github.com/yindia/cluster-vending/pkg/results"
 )
 
-// WithAWS is d with what the reconcilers look the cloud up with: the
-// discovery of a VPC or EKS cluster that is imported, the check of an EKS
-// cluster name, the versions EKS offers, and the access check of an
-// account. Only what reconciles needs
-// it (the controller, or the server while it still runs the background
-// loop); the API handlers make no AWS call.
-//
-// The lookups start from the process's own credentials, as the AWS SDK's
-// default chain finds them (keys in the environment for local testing,
-// IRSA in production), then always assume the tenant role of the account
-// they read (reconcile.Deps.AWSAccess).
-func WithAWS(ctx context.Context, d reconcile.Deps) (reconcile.Deps, error) {
-	lookups, err := NewAWSClient(ctx, config.AWSAccess{}, "")
-	if err != nil {
-		return reconcile.Deps{}, err
-	}
-	return WithAWSClient(d, lookups), nil
-}
-
-// WithAWSClient is d with the reconcilers' lookups made with c.
+// WithAWSClient is d with what the reconcilers look the cloud up with,
+// made with c (NewAWSClient): the discovery of a VPC or EKS cluster that
+// is imported, the check of an EKS cluster name, the versions EKS offers,
+// and the access check of an account. Only what reconciles needs it (the
+// controller); the API handlers make no AWS call.
 func WithAWSClient(d reconcile.Deps, c *awscloud.Client) reconcile.Deps {
 	d.AWSDiscovery, d.AWSClusterDiscovery, d.AWSClusters, d.AWSAccessCheck = c, c, c, c
 	d.ResultsS3 = func(a awscloud.Access, region string) (results.S3API, error) {

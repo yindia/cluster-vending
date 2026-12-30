@@ -41,13 +41,6 @@ func TemplateVersionOf(a *model.AccountAccess) (version int, known bool) {
 	return 0, false
 }
 
-// TemplateOutdated: the account's stack is older than this build's
-// templates.
-func TemplateOutdated(a *model.AccountAccess) bool {
-	v, known := TemplateVersionOf(a)
-	return known && v < cloudformation.TemplateVersion
-}
-
 // updateStackSteps says how the owner of an account updates its role's
 // stack: account create prints the update-stack command, with the
 // parameters of the account.

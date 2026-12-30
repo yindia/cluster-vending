@@ -62,22 +62,6 @@ func upgrading(c *cloudv1alpha1.Cluster) bool {
 	return c.Status.Upgrade != nil && c.Status.Upgrade.Phase != ""
 }
 
-// Finish is the record a cluster's rollout record moves to at now:
-//
-//   - an upgrade in progress: Succeeded once the cluster runs the target
-//     and reports no upgrade (every step of it done), Failed when the
-//     cluster failed while upgrading, TimedOut when it made no progress
-//     for timeout: its current step started longer ago than that (or,
-//     never seen upgrading, the hop did), unless the cluster is held (FinishHeld);
-//   - a record the rollout never started (Pending, Blocked): Succeeded,
-//     "reached by an update", once the cluster runs its target with no
-//     upgrade in progress, however it got there.
-//
-// nil when the record stays as it is.
-func Finish(c *cloudv1alpha1.Cluster, now time.Time, timeout time.Duration) *cloudv1alpha1.ClusterRolloutRecord {
-	return FinishHeld(c, now, timeout, false)
-}
-
 // conditionUpgradePaused is the cluster condition that says its
 // reconciliation is held on purpose (a freeze or a pause).
 const conditionUpgradePaused = "UpgradePaused"
@@ -93,9 +77,21 @@ func Held(c *cloudv1alpha1.Cluster, frozen bool) bool {
 	return frozen || meta.IsStatusConditionTrue(c.Status.Conditions, conditionUpgradePaused)
 }
 
-// FinishHeld is Finish for a cluster that may be held by a freeze
-// (frozen). A held cluster does not advance toward TimedOut: its step
-// clock is moved up to now (the record's startTime, at most once per
+// FinishHeld is the record a cluster's rollout record moves to at now:
+//
+//   - an upgrade in progress: Succeeded once the cluster runs the target
+//     and reports no upgrade (every step of it done), Failed when the
+//     cluster failed while upgrading, TimedOut when it made no progress
+//     for timeout: its current step started longer ago than that (or,
+//     never seen upgrading, the hop did), unless the cluster is held;
+//   - a record the rollout never started (Pending, Blocked): Succeeded,
+//     "reached by an update", once the cluster runs its target with no
+//     upgrade in progress, however it got there.
+//
+// nil when the record stays as it is.
+//
+// A held cluster (frozen, or Held) does not advance toward TimedOut: its
+// step clock is moved up to now (the record's startTime, at most once per
 // pauseRefresh), so the upgrade gets the time it had left when the hold
 // ends. A cluster being deleted keeps its record as it is.
 func FinishHeld(c *cloudv1alpha1.Cluster, now time.Time, timeout time.Duration, frozen bool) *cloudv1alpha1.ClusterRolloutRecord {

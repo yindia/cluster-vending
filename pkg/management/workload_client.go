@@ -95,11 +95,6 @@ func newWorkloadClient(cfg *rest.Config) (client.Client, error) {
 	return client.New(cfg, client.Options{Scheme: clientgoscheme.Scheme})
 }
 
-// WorkloadClients is reconcile.WorkloadClients on a cache of its own.
-func WorkloadClients(c client.Reader) reconcile.WorkloadClients {
-	return NewWorkloadCache(c, WorkloadCacheOptions{})
-}
-
 // Client is the workload cluster's client, from the kubeconfig in the
 // Secret secretRef of namespace.
 func (w *WorkloadCache) Client(ctx context.Context, namespace, secretRef string) (client.Client, error) {

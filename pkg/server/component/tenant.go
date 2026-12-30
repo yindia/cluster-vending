@@ -40,6 +40,11 @@ type accepted struct {
 	cluster   core.Cluster
 	// version and release are what the cluster's release gives the component.
 	version, release string
+	// clusterRow is the cluster as the checks read it; nil for none.
+	clusterRow *model.Cluster
+	// note is what the enable does to the cluster too (the Pod Identity
+	// agent it adds: agentChange), said after the status message.
+	note string
 }
 
 // check runs the request checks of an enable or update of name on the
@@ -65,6 +70,7 @@ func (s *Service) check(ctx context.Context, tenantID, clusterID, name string, v
 	if err != nil {
 		return nil, err
 	}
+	out.clusterRow = row
 	if row != nil {
 		t, err := s.targetOf(ctx, row)
 		if err != nil {
@@ -138,7 +144,7 @@ func pendingStatus(a *accepted, generation int64) (*cloudv1.ComponentStatus, err
 		return nil, err
 	}
 	return &cloudv1.ComponentStatus{
-		Phase: cloudv1.ComponentPhase_COMPONENT_PHASE_PENDING, Message: pendingMessage,
+		Phase: cloudv1.ComponentPhase_COMPONENT_PHASE_PENDING, Message: withNote(pendingMessage, a.note),
 		ClusterName: a.cluster.Name, TargetVersion: a.version, Release: a.release, EffectiveValues: effective,
 		ObservedGeneration: generation - 1,
 	}, nil
@@ -151,13 +157,25 @@ func preview(tenantID, clusterID string, a *accepted) (*cloudv1.Component, error
 	if err != nil {
 		return nil, err
 	}
-	st.Message, st.ObservedGeneration = "valid; nothing was stored", 0
+	note := a.note
+	if strings.HasPrefix(note, "adds ") {
+		note = "would add " + strings.TrimPrefix(note, "adds ")
+	}
+	st.Message, st.ObservedGeneration = withNote("valid; nothing was stored", note), 0
 	stored, err := structOf(a.stored)
 	if err != nil {
 		return nil, err
 	}
 	return &cloudv1.Component{TenantId: tenantID, ClusterId: clusterID, Component: a.entry.Name, Version: a.version,
 		Values: stored, Status: st, Management: cloudv1.ComponentManagement_COMPONENT_MANAGEMENT_TENANT}, nil
+}
+
+// withNote is msg, then note when there is one.
+func withNote(msg, note string) string {
+	if note == "" {
+		return msg
+	}
+	return msg + "; " + note
 }
 
 // view is a stored component as the API returns it.
@@ -238,6 +256,12 @@ func (s *Service) EnableComponent(ctx context.Context, req *cloudv1.EnableCompon
 	if err != nil {
 		return nil, err
 	}
+	// A Pod Identity component pulls the agent into the cluster's add-ons.
+	agent, err := podIdentityAgentChange(a)
+	if err != nil {
+		return nil, err
+	}
+	a.note = agent.reason
 	if req.GetValidateOnly() {
 		c, err := preview(req.GetTenantId(), in.GetClusterId(), a)
 		return &cloudv1.EnableComponentResponse{Component: c}, err
@@ -250,6 +274,12 @@ func (s *Service) EnableComponent(ctx context.Context, req *cloudv1.EnableCompon
 		Values: values, State: phasePending}
 	if rid := req.GetRequestId(); rid != "" {
 		row.CreateRequestID = &rid
+	}
+	// The agent first: a component stored without it would wait for it.
+	// Should the component's insert then fail, the agent stays, as it does
+	// once its last user is disabled.
+	if err := s.addPodIdentityAgent(ctx, a.clusterRow, agent); err != nil {
+		return nil, err
 	}
 	if err := s.deps.Store.Components().Create(ctx, row); err != nil {
 		return nil, createError(err, row, a.cluster.Name)

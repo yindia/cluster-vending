@@ -427,7 +427,20 @@ version resolved like any add-on's). The plan shows it as `WillCreate`, with
 the reason, for example "needed by aws-ebs-csi-driver (Pod Identity)". An
 update that adds such an add-on to an imported cluster pulls the agent in the
 same way, and the update's plan shows it created with the reason. A cluster
-the platform creates already has the agent among its defaults.
+the platform creates already has the agent among its defaults. A tenant who
+enables a Pod Identity component on a cluster without the agent pulls it in
+too: the enable stores the agent in the cluster's spec as a new generation
+(resolved like any add-on change), and the component's status says "adds
+eks-pod-identity-agent: needed by <component> (Pod Identity)" ("would add"
+with `validate_only`). Disabling the last such component keeps the agent.
+
+A Pod Identity component's charts wait for the agent: the Helm gate holds its
+Releases while the cluster's `eks-pod-identity-agent` Addon is not `Ready`
+("waits for eks-pod-identity-agent (Pod Identity): ..."), and in the component
+graph it requires the external node `pod-identity-agent` (its role does not:
+the association may exist before the agent). A cluster whose add-ons lack the
+agent keeps the component waiting, with "add eks-pod-identity-agent to
+spec.aws.addons".
 
 **Takeover** (`takeover <id>`, with `--acknowledge-not-imported` when the plan
 has `NotImported` lines). It makes the platform the owner: the set is rendered
@@ -1040,9 +1053,11 @@ they run on (`component.InstallPhase`):
    Tenant components come after every platform component.
 
 The same order is in `spec.requires`, for the component graph (PROP-08): its
-infrastructure nodes `system-nodes` (the system group) and `platform-pool`
+infrastructure nodes `system-nodes` (the system group), `platform-pool`
 (Karpenter's pool, which the cluster's pipeline reports `Ready` only once
-Karpenter is) are names `requires` may use besides components. Karpenter
+Karpenter is) and `pod-identity-agent` (the `eks-pod-identity-agent` Addon,
+which the graph makes every Pod Identity component require) are names
+`requires` may use besides components. Karpenter
 requires `system-nodes`, every definition placed with `${platform.*}` requires
 `platform-pool`, and istio-base `system-nodes`. The install path above does not
 read these names; only the graph does.
@@ -1846,7 +1861,7 @@ while a component uses it.
 | `spec.install.timeout` | duration, 1 m to 60 m | How long each chart's workloads may take to become available after Helm deployed it (judged by the platform), and Helm's hook timeout. |
 | `spec.namespace` | string | Namespace in the workload cluster. Required with `install`. |
 | `spec.includes` | list | Makes the definition a bundle of other definitions. |
-| `spec.requires` | list, up to 16 | Components that must be ready first, and the infrastructure nodes `system-nodes` and `platform-pool` (only the component graph orders against these). |
+| `spec.requires` | list, up to 16 | Components that must be ready first, and the infrastructure nodes `system-nodes`, `platform-pool` and `pod-identity-agent` (only the component graph orders against these). |
 | `spec.role` | `NodeProvisioner` | The part of the platform it plays ([Roles](#platform-components)). Platform only, one per cloud. Unset: an ordinary component. |
 | `spec.sequence` | int32, 0 to 10000, default 100 | Platform components install in ascending sequence. The `NodeProvisioner` is 0 by its role (CEL: it is not disabled), and 0 is no other definition's; every other shipped definition uses the default. |
 | `spec.sizing` | object | What a Platform component runs, for the sizing rule: `deployments` (`name`, `replicas` and `requests`: `platformValues` paths) and `daemonSets` (`name`, `requests`). Unset: no workload. |

@@ -12,6 +12,7 @@ import (
 	"github.com/yindia/cluster-vending/pkg/crossplane"
 	crossplaneaws "github.com/yindia/cluster-vending/pkg/crossplane/aws"
 	"github.com/yindia/cluster-vending/pkg/crossplane/sequence"
+	"github.com/yindia/cluster-vending/pkg/dag"
 	"github.com/yindia/cluster-vending/pkg/database/model"
 	cloudv1 "github.com/yindia/cluster-vending/pkg/gen/go/cloud/v1"
 	"github.com/yindia/cluster-vending/pkg/helmrel"
@@ -35,7 +36,11 @@ import (
 //     which is how a new digest ends a failing install's backoff;
 //   - install order holds: a Release never waits behind one of a higher
 //     sequence, or one that requires its component, and while several must
-//     change the lowest sequence (a required one first) goes first.
+//     change the lowest sequence (a required one first) goes first;
+//   - a Release of a component whose role is reached through Pod Identity
+//     is not written while the cluster's Pod Identity agent is not Ready
+//     (podidentity_agent.go): its pods would get no credentials. The walk
+//     waits for the same, through its pod-identity-agent node.
 //
 // The gate governs Helm Release objects only: it is the Gate of a
 // Release's item, never of a component's IAM objects.
@@ -50,6 +55,12 @@ type helmGate struct {
 	// kubeconfig is the cluster's kubeconfig Secret, to read its
 	// workloads.
 	kubeconfig string
+	// agentOf reads the Pod Identity agent's state, once a Release of a
+	// Pod Identity component must change (agentOnce); agent is what it
+	// read.
+	agentOf   func(context.Context) dag.State
+	agentOnce sync.Once
+	agent     dag.State
 
 	once sync.Once
 	err  error
@@ -90,6 +101,9 @@ type gateItem struct {
 	// waits: the component's values wait for something, so the Release
 	// cannot be written now.
 	waits bool
+	// podIdentity: the component's role is reached through Pod Identity,
+	// so the Release waits for the agent.
+	podIdentity bool
 }
 
 // oneHelmOperation is why the gate holds a Release back while another
@@ -116,7 +130,7 @@ func (g *helmGate) register(plan crossplaneaws.PlatformPlan, tenant bool) {
 		g.requires[c.Name] = c.Requires
 		g.order[c.Name] = plan.ReleaseObjectNames(c)
 		for name, digest := range plan.ReleaseDigests(c) {
-			g.items[name] = gateItem{component: c.Name, rank: rank, want: digest, waits: c.WaitsFor != ""}
+			g.items[name] = gateItem{component: c.Name, rank: rank, want: digest, waits: c.WaitsFor != "", podIdentity: usesPodIdentity(c)}
 		}
 	}
 }
@@ -158,8 +172,30 @@ func (s *Reconciler) gateOf(ctx context.Context, row *model.Cluster, namespace s
 }
 
 func (s *Reconciler) newGate(row *model.Cluster, namespace string) *helmGate {
+	at := *row
 	return &helmGate{s: s, namespace: namespace, tenantID: row.TenantID, cluster: row.ID, unchanged: map[string]bool{},
-		kubeconfig: storedStatus(row).GetKubeconfigSecret()}
+		kubeconfig: storedStatus(row).GetKubeconfigSecret(),
+		agentOf:    func(ctx context.Context) dag.State { return s.podIdentityAgentState(ctx, &at) }}
+}
+
+// readAgent reads the Pod Identity agent's state, once, when a Pod Identity
+// component's Release must change. The caller holds g.mu.
+func (g *helmGate) readAgent(ctx context.Context) {
+	if !slices.ContainsFunc(g.plannedNames(), func(n string) bool { return g.items[n].podIdentity && g.mustChange(n) }) {
+		return
+	}
+	g.agentOnce.Do(func() {
+		g.agent = dag.Unknown
+		if g.agentOf != nil {
+			g.agent = g.agentOf(ctx)
+		}
+	})
+}
+
+// agentHolds reports whether the Release name waits for the Pod Identity
+// agent (readAgent read it). The caller holds g.mu.
+func (g *helmGate) agentHolds(name string) bool {
+	return g.items[name].podIdentity && g.agent != dag.Ready
 }
 
 // load reads the cluster's Releases, once.
@@ -213,7 +249,12 @@ func (g *helmGate) decide(ctx context.Context, release *unstructured.Unstructure
 		g.unchanged[name] = true
 		return sequence.Decision{Skip: true}
 	}
-	// A change. It first waits for what comes before it in the install
+	// A change. A Pod Identity component's waits for the agent.
+	g.readAgent(ctx)
+	if g.agentHolds(name) {
+		return sequence.Decision{Hold: podIdentityAgentHold(g.agent)}
+	}
+	// It then waits for what comes before it in the install
 	// order that must change too, then may start when nothing else of the
 	// cluster is in the middle of an operation, or when it is that one.
 	if first := g.firstToChange(name); first != "" {
@@ -322,7 +363,8 @@ func (g *helmGate) inFlight(ctx context.Context, name string, d *releaseDetail) 
 // have, the first in the install order that comes before name's (a lower
 // sequence, or one name's component requires). "" when name is first. A
 // Release whose component cannot be written now (its values wait) is not
-// waited for: it could not go first.
+// waited for: it could not go first, nor is one that waits for the Pod
+// Identity agent.
 func (g *helmGate) firstToChange(name string) string {
 	me, ok := g.items[name]
 	if !ok {
@@ -331,7 +373,7 @@ func (g *helmGate) firstToChange(name string) string {
 	first := ""
 	for _, n := range g.plannedNames() {
 		it := g.items[n]
-		if n == name || it.waits || it.component == me.component || !g.mustChange(n) {
+		if n == name || it.waits || g.agentHolds(n) || it.component == me.component || !g.mustChange(n) {
 			continue
 		}
 		if it.rank < me.rank || g.requiresComponent(me.component, it.component) {

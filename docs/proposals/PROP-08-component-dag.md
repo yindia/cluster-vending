@@ -19,6 +19,10 @@ with its own pipeline (`pkg/crossplane/aws` rendering, `pkg/crossplane/sequence`
 It appears in the graph as two **external** nodes, `cluster` and `system-nodes`. The walk observes
 them and never creates or deletes them, and components order themselves against them in YAML
 (`requires: [system-nodes]`).
+Two more external nodes came later: `platform-pool` (§4.4) and `pod-identity-agent`, the cluster's
+`eks-pod-identity-agent` Addon. A definition whose IAM role is reached through Pod Identity requires
+`pod-identity-agent` without naming it: the graph adds the edge from its role (its cloud resources
+node does not get it). The Helm gate holds such a component's charts on the same Addon.
 
 The walker is generic. Each reconcile, it reads every node's status through its kind's backend and
 acts on every node whose requirements are all Ready: it creates the Absent ones, updates the

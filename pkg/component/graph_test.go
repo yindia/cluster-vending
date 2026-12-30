@@ -24,7 +24,8 @@ func TestGraphWithInfrastructure(t *testing.T) {
 	}
 
 	// The pool after karpenter, the NodeProvisioner (by its shipped name).
-	want := []string{ClusterNode, SystemNodes, "vpc-cni", "karpenter", "istiod", "istio", PlatformPool}
+	// The Pod Identity agent needs the cluster only.
+	want := []string{ClusterNode, PodIdentityAgentNode, SystemNodes, "vpc-cni", "karpenter", "istiod", "istio", PlatformPool}
 	if got := g.Order(); !slices.Equal(got, want) {
 		t.Errorf("order = %v, want %v", got, want)
 	}

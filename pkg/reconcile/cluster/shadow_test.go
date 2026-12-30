@@ -324,8 +324,12 @@ func crossplaneFactory(t *testing.T, kube client.Client, b contract.Backend) *co
 	return f
 }
 
-// podIdentityBase gives base a pod identity role: its plan has IAM.
-func podIdentityBase(w shadowed) {
+// podIdentityBase gives base a pod identity role: its plan has IAM. The
+// cluster's Pod Identity agent is Ready, so neither the gate nor the walk
+// waits for it.
+func podIdentityBase(t *testing.T, w shadowed) {
+	t.Helper()
+	w.podIdentityAgentAddon(t, true)
 	w.src.defs[1].Spec.CloudResources = &cloudv1alpha1.ComponentCloudResources{IAMRole: &cloudv1alpha1.ComponentIAMRole{
 		Access:            cloudv1alpha1.ComponentIAMAccessPodIdentity,
 		ServiceAccounts:   []cloudv1alpha1.ComponentServiceAccount{{Namespace: "base-system", Name: "base"}},
@@ -339,7 +343,7 @@ func TestShadowCloudNodeWithoutEngineIsByDesign(t *testing.T) {
 	w := shadowWorld(t, config.ComponentWalkShadow, func(d *reconcile.Deps) {
 		d.Components = crossplaneFactory(t, d.Kube, crossplanebackend.Unavailable{Kind: contract.KindCrossplane})
 	})
-	podIdentityBase(w)
+	podIdentityBase(t, w)
 	w.helmConfig(t)
 
 	w.install(t)
@@ -362,7 +366,7 @@ func TestShadowCloudNodeStateDisagreement(t *testing.T) {
 	w := shadowWorld(t, config.ComponentWalkShadow, func(d *reconcile.Deps) {
 		d.Components = crossplaneFactory(t, d.Kube, stateBackend{state: contract.Status{State: dag.Failed, Reason: "Role: denied"}})
 	})
-	podIdentityBase(w)
+	podIdentityBase(t, w)
 	w.helmConfig(t)
 
 	w.install(t)
@@ -381,7 +385,7 @@ func TestShadowCloudNodeReadyAgrees(t *testing.T) {
 	w := shadowWorld(t, config.ComponentWalkShadow, func(d *reconcile.Deps) {
 		d.Components = crossplaneFactory(t, d.Kube, stateBackend{state: contract.Status{State: dag.Ready}})
 	})
-	podIdentityBase(w)
+	podIdentityBase(t, w)
 	w.helmConfig(t)
 
 	w.install(t)

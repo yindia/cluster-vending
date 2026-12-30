@@ -529,10 +529,14 @@ func (w *walked) reason(name string) string {
 		}
 		return "blocked by a failed requirement"
 	case slices.Contains(st.Waiting, name):
-		if b := w.firstNotReady(name); b != "" {
+		switch b := w.firstNotReady(name); b {
+		case "":
+			return "waiting for its requirements"
+		case component.PodIdentityAgentNode:
+			return podIdentityAgentHold(w.state(b))
+		default:
 			return fmt.Sprintf("waiting for %s (%s)", b, w.state(b))
 		}
-		return "waiting for its requirements"
 	case slices.Contains(st.Unknown, name):
 		return "its state could not be read: " + w.result.Statuses[name].Reason
 	case slices.Contains(st.InProgress, name):

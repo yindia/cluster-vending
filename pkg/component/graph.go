@@ -29,6 +29,13 @@ const (
 	// what runs on the pool waits for Karpenter through it, and Karpenter
 	// is removed only once the pool is gone.
 	PlatformPool = "platform-pool"
+	// PodIdentityAgentNode is the cluster's EKS Pod Identity agent (the
+	// eks-pod-identity-agent add-on): Ready once its Addon is. A component
+	// whose role is reached through Pod Identity requires it (Graph adds
+	// the edge from the definition's IAM role): its pods get no
+	// credentials before the agent runs. Its role does not: a pod identity
+	// association may exist before the agent.
+	PodIdentityAgentNode = "pod-identity-agent"
 )
 
 // Infrastructure are the external nodes of every cluster.
@@ -37,6 +44,7 @@ func Infrastructure() []dag.Node {
 		{Name: ClusterNode, External: true},
 		{Name: SystemNodes, External: true, Requires: []string{ClusterNode}},
 		{Name: PlatformPool, External: true, Requires: []string{SystemNodes}},
+		{Name: PodIdentityAgentNode, External: true, Requires: []string{ClusterNode}},
 	}
 }
 
@@ -87,6 +95,10 @@ func CloudResourcesOwner(name string) (string, bool) {
 // definition the cluster has or still has installed, so one being removed
 // keeps its edges until its uninstall is done.
 //
+// A definition (not a bundle) whose IAM role is reached through Pod
+// Identity requires the external pod-identity-agent; its cloud resources
+// node does not.
+//
 // The external platform-pool, when given, requires the NodeProvisioner of
 // defs (RoleOf; every one there is, should a catalog the check refuses have
 // several): Karpenter launches the pool's nodes. No edge when defs has
@@ -102,9 +114,19 @@ func Graph(defs []Definition, external ...dag.Node) (*dag.Graph, error) {
 			nodes = append(nodes, dag.Node{Name: cloud, Requires: []string{ClusterNode}})
 			requires = append(requires, cloud)
 		}
+		if usesPodIdentity(d) && !slices.Contains(requires, PodIdentityAgentNode) {
+			requires = append(requires, PodIdentityAgentNode)
+		}
 		nodes = append(nodes, dag.Node{Name: d.Name, Requires: requires, Bundle: d.IsBundle()})
 	}
 	return dag.Build(nodes)
+}
+
+// usesPodIdentity reports whether d, not a bundle, has a role its pods
+// reach through EKS Pod Identity.
+func usesPodIdentity(d Definition) bool {
+	r := d.CloudResources.IAMRole
+	return r != nil && !r.UsesIRSA() && !d.IsBundle()
 }
 
 // withNodeProvisioner is external with the platform pool requiring the

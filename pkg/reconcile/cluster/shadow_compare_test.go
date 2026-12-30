@@ -45,7 +45,8 @@ func shadowGraph(t *testing.T) *dag.Graph {
 }
 
 func infraReady() map[string]dag.State {
-	return map[string]dag.State{component.ClusterNode: dag.Ready, component.SystemNodes: dag.Ready, component.PlatformPool: dag.Ready}
+	return map[string]dag.State{component.ClusterNode: dag.Ready, component.SystemNodes: dag.Ready, component.PlatformPool: dag.Ready,
+		component.PodIdentityAgentNode: dag.Ready}
 }
 
 // walkPlanOver is the walk's plan over states (name -> state).

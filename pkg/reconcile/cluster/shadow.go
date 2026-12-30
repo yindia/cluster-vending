@@ -134,7 +134,8 @@ func (s *Reconciler) walkInput(ctx context.Context, row *model.Cluster, in compo
 // them: the cluster from its EKS cluster and own ClusterAuth (Ready on a
 // RUNNING cluster, as platformCanStart), the system nodes from the
 // default node group the components are planned against, the platform
-// pool from what holds the ${platform.*} values back (platformPoolWait).
+// pool from what holds the ${platform.*} values back (platformPoolWait),
+// the Pod Identity agent from its Addon (podIdentityAgentNodeState).
 // Unknown where nothing says.
 func (s *Reconciler) shadowExternal(ctx context.Context, row *model.Cluster) (map[string]dag.State, error) {
 	records, err := s.deps.Store.ManagedResources().ListByOwner(ctx, model.OwnerCluster, row.ID)
@@ -151,6 +152,8 @@ func (s *Reconciler) shadowExternal(ctx context.Context, row *model.Cluster) (ma
 		component.ClusterNode:  clusterNodeState(running, prefix, views),
 		component.SystemNodes:  systemNodesState(running, nodeGroupRecords(records), views),
 		component.PlatformPool: s.platformPoolState(ctx, row),
+		// The same reading as the gate's (helmGate.podIdentityHold).
+		component.PodIdentityAgentNode: podIdentityAgentNodeState(row, prefix, views),
 	}, nil
 }
 

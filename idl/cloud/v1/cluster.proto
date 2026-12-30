@@ -712,6 +712,35 @@ message PlatformComponent {
   // The Release already had this version and these values when the pass
   // looked: nothing was written for it.
   bool unchanged = 21;
+
+  // With --component-walk=on, the walk's retries of this component's
+  // nodes (the component itself and its cloud resources node), carried
+  // from one pass to the next. attempts, counted_failures, next_retry_at
+  // and last_error above repeat the one the phase is about.
+  repeated ComponentWalkRetry walk_retries = 22;
+}
+
+// ComponentWalkRetry is the component walk's memory of one node's failed
+// actions (PROP-08 backend.Retry). The node gave up once counted_failures
+// reaches --helm-max-failures.
+message ComponentWalkRetry {
+  // The graph node: the component's name, or "<name>/cloud-resources".
+  string node = 1;
+
+  // Digest of the node's desired spec the failures are about; a new one
+  // starts over.
+  string key = 2;
+
+  // Failures in a row of any kind, and those that count toward giving up
+  // (not transient).
+  int32 attempts = 3;
+  int32 counted_failures = 4;
+
+  // When the walk acts on the node again.
+  google.protobuf.Timestamp next_retry_at = 5;
+
+  // The last failure.
+  string last_error = 6;
 }
 
 // ClusterUpgrade is where a Kubernetes upgrade stands. An upgrade runs in

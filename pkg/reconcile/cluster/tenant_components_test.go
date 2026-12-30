@@ -10,14 +10,15 @@ import (
 	cloudv1alpha1 "github.com/yindia/cluster-vending/api/v1alpha1"
 	"github.com/yindia/cluster-vending/pkg/database/model"
 	cloudv1 "github.com/yindia/cluster-vending/pkg/gen/go/cloud/v1"
+	"github.com/yindia/cluster-vending/pkg/reconcile"
 )
 
 // tenantWorld is platformWorld with the tenant component gpu requiring
 // the platform's base, pinned by the release, and enabled on the cluster
 // with values of the tenant's.
-func tenantWorld(t *testing.T) (world, *fakePlatform, *model.Component) {
+func tenantWorld(t *testing.T, opts ...func(*reconcile.Deps)) (world, *fakePlatform, *model.Component) {
 	t.Helper()
-	w, src := platformWorld(t)
+	w, src := platformWorld(t, opts...)
 	for i := range src.defs {
 		if src.defs[i].Name == "gpu" {
 			src.defs[i].Spec.Requires = []string{"base"}

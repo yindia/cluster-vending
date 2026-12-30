@@ -229,6 +229,14 @@ func (g *helmGate) decide(ctx context.Context, release *unstructured.Unstructure
 			return sequence.Decision{Hold: g.holdMessage(busy)}
 		}
 	}
+	g.markWritten(name)
+	return sequence.Decision{}
+}
+
+// markWritten records that the pass lets the Release name be written: the
+// first one is the operation that holds the others back, and its state is
+// read from the next pass on. The caller holds g.mu.
+func (g *helmGate) markWritten(name string) {
 	if g.started == "" {
 		g.started = name
 	}
@@ -238,7 +246,6 @@ func (g *helmGate) decide(ctx context.Context, release *unstructured.Unstructure
 	}
 	g.written[name] = true
 	g.rmu.Unlock()
-	return sequence.Decision{}
 }
 
 // busy is the Release that holds name's change back: one written earlier in

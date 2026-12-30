@@ -152,6 +152,20 @@ func (h *Helm) apply(ctx context.Context, t contract.Target, c contract.Componen
 	return nil
 }
 
+// Retry implements contract.Retrier: only the nudge of Update, for each of
+// the component's Releases that failed at its desired spec; nothing is
+// written or deleted.
+func (h *Helm) Retry(ctx context.Context, t contract.Target, c contract.Component) error {
+	r, err := render(t, c)
+	if err != nil {
+		return err
+	}
+	if err := h.retryFailed(ctx, t, r, c.Name); err != nil {
+		return classify(fmt.Errorf("crossplane-helm: retry component %s: %w", c.Name, err))
+	}
+	return nil
+}
+
 // Delete implements contract.Backend: one Release at a time, last first (a
 // dropped one before them), each once the ones after it are gone, so a
 // chart is uninstalled before its CRDs.
@@ -226,3 +240,5 @@ func emptyRelease(namespace, name string) *unstructured.Unstructured {
 }
 
 var _ contract.Backend = (*Helm)(nil)
+
+var _ contract.Retrier = (*Helm)(nil)

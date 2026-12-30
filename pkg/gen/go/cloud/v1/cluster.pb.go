@@ -1725,7 +1725,12 @@ type PlatformComponent struct {
 	LastRecoveryAt *timestamppb.Timestamp `protobuf:"bytes,20,opt,name=last_recovery_at,json=lastRecoveryAt,proto3" json:"last_recovery_at,omitempty"`
 	// The Release already had this version and these values when the pass
 	// looked: nothing was written for it.
-	Unchanged     bool `protobuf:"varint,21,opt,name=unchanged,proto3" json:"unchanged,omitempty"`
+	Unchanged bool `protobuf:"varint,21,opt,name=unchanged,proto3" json:"unchanged,omitempty"`
+	// With --component-walk=on, the walk's retries of this component's
+	// nodes (the component itself and its cloud resources node), carried
+	// from one pass to the next. attempts, counted_failures, next_retry_at
+	// and last_error above repeat the one the phase is about.
+	WalkRetries   []*ComponentWalkRetry `protobuf:"bytes,22,rep,name=walk_retries,json=walkRetries,proto3" json:"walk_retries,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1907,6 +1912,107 @@ func (x *PlatformComponent) GetUnchanged() bool {
 	return false
 }
 
+func (x *PlatformComponent) GetWalkRetries() []*ComponentWalkRetry {
+	if x != nil {
+		return x.WalkRetries
+	}
+	return nil
+}
+
+// ComponentWalkRetry is the component walk's memory of one node's failed
+// actions (PROP-08 backend.Retry). The node gave up once counted_failures
+// reaches --helm-max-failures.
+type ComponentWalkRetry struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// The graph node: the component's name, or "<name>/cloud-resources".
+	Node string `protobuf:"bytes,1,opt,name=node,proto3" json:"node,omitempty"`
+	// Digest of the node's desired spec the failures are about; a new one
+	// starts over.
+	Key string `protobuf:"bytes,2,opt,name=key,proto3" json:"key,omitempty"`
+	// Failures in a row of any kind, and those that count toward giving up
+	// (not transient).
+	Attempts        int32 `protobuf:"varint,3,opt,name=attempts,proto3" json:"attempts,omitempty"`
+	CountedFailures int32 `protobuf:"varint,4,opt,name=counted_failures,json=countedFailures,proto3" json:"counted_failures,omitempty"`
+	// When the walk acts on the node again.
+	NextRetryAt *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=next_retry_at,json=nextRetryAt,proto3" json:"next_retry_at,omitempty"`
+	// The last failure.
+	LastError     string `protobuf:"bytes,6,opt,name=last_error,json=lastError,proto3" json:"last_error,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ComponentWalkRetry) Reset() {
+	*x = ComponentWalkRetry{}
+	mi := &file_cloud_v1_cluster_proto_msgTypes[7]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ComponentWalkRetry) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ComponentWalkRetry) ProtoMessage() {}
+
+func (x *ComponentWalkRetry) ProtoReflect() protoreflect.Message {
+	mi := &file_cloud_v1_cluster_proto_msgTypes[7]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ComponentWalkRetry.ProtoReflect.Descriptor instead.
+func (*ComponentWalkRetry) Descriptor() ([]byte, []int) {
+	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{7}
+}
+
+func (x *ComponentWalkRetry) GetNode() string {
+	if x != nil {
+		return x.Node
+	}
+	return ""
+}
+
+func (x *ComponentWalkRetry) GetKey() string {
+	if x != nil {
+		return x.Key
+	}
+	return ""
+}
+
+func (x *ComponentWalkRetry) GetAttempts() int32 {
+	if x != nil {
+		return x.Attempts
+	}
+	return 0
+}
+
+func (x *ComponentWalkRetry) GetCountedFailures() int32 {
+	if x != nil {
+		return x.CountedFailures
+	}
+	return 0
+}
+
+func (x *ComponentWalkRetry) GetNextRetryAt() *timestamppb.Timestamp {
+	if x != nil {
+		return x.NextRetryAt
+	}
+	return nil
+}
+
+func (x *ComponentWalkRetry) GetLastError() string {
+	if x != nil {
+		return x.LastError
+	}
+	return ""
+}
+
 // ClusterUpgrade is where a Kubernetes upgrade stands. An upgrade runs in
 // the order a cluster is created, one step at a time, each starting once
 // the one before is settled as AWS and Helm report it: the control plane,
@@ -1963,7 +2069,7 @@ type ClusterUpgrade struct {
 
 func (x *ClusterUpgrade) Reset() {
 	*x = ClusterUpgrade{}
-	mi := &file_cloud_v1_cluster_proto_msgTypes[7]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1975,7 +2081,7 @@ func (x *ClusterUpgrade) String() string {
 func (*ClusterUpgrade) ProtoMessage() {}
 
 func (x *ClusterUpgrade) ProtoReflect() protoreflect.Message {
-	mi := &file_cloud_v1_cluster_proto_msgTypes[7]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1988,7 +2094,7 @@ func (x *ClusterUpgrade) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterUpgrade.ProtoReflect.Descriptor instead.
 func (*ClusterUpgrade) Descriptor() ([]byte, []int) {
-	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{7}
+	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ClusterUpgrade) GetFromVersion() string {
@@ -2108,7 +2214,7 @@ type ClusterUpgradeNodeGroup struct {
 
 func (x *ClusterUpgradeNodeGroup) Reset() {
 	*x = ClusterUpgradeNodeGroup{}
-	mi := &file_cloud_v1_cluster_proto_msgTypes[8]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2120,7 +2226,7 @@ func (x *ClusterUpgradeNodeGroup) String() string {
 func (*ClusterUpgradeNodeGroup) ProtoMessage() {}
 
 func (x *ClusterUpgradeNodeGroup) ProtoReflect() protoreflect.Message {
-	mi := &file_cloud_v1_cluster_proto_msgTypes[8]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2133,7 +2239,7 @@ func (x *ClusterUpgradeNodeGroup) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterUpgradeNodeGroup.ProtoReflect.Descriptor instead.
 func (*ClusterUpgradeNodeGroup) Descriptor() ([]byte, []int) {
-	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{8}
+	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ClusterUpgradeNodeGroup) GetName() string {
@@ -2177,7 +2283,7 @@ type ClusterEndpoint struct {
 
 func (x *ClusterEndpoint) Reset() {
 	*x = ClusterEndpoint{}
-	mi := &file_cloud_v1_cluster_proto_msgTypes[9]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2189,7 +2295,7 @@ func (x *ClusterEndpoint) String() string {
 func (*ClusterEndpoint) ProtoMessage() {}
 
 func (x *ClusterEndpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_cloud_v1_cluster_proto_msgTypes[9]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2202,7 +2308,7 @@ func (x *ClusterEndpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterEndpoint.ProtoReflect.Descriptor instead.
 func (*ClusterEndpoint) Descriptor() ([]byte, []int) {
-	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{9}
+	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *ClusterEndpoint) GetUrl() string {
@@ -2240,7 +2346,7 @@ type ClusterTeardown struct {
 
 func (x *ClusterTeardown) Reset() {
 	*x = ClusterTeardown{}
-	mi := &file_cloud_v1_cluster_proto_msgTypes[10]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2252,7 +2358,7 @@ func (x *ClusterTeardown) String() string {
 func (*ClusterTeardown) ProtoMessage() {}
 
 func (x *ClusterTeardown) ProtoReflect() protoreflect.Message {
-	mi := &file_cloud_v1_cluster_proto_msgTypes[10]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2265,7 +2371,7 @@ func (x *ClusterTeardown) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterTeardown.ProtoReflect.Descriptor instead.
 func (*ClusterTeardown) Descriptor() ([]byte, []int) {
-	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{10}
+	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *ClusterTeardown) GetStartTime() *timestamppb.Timestamp {
@@ -2337,7 +2443,7 @@ type ClusterReleaseMove struct {
 
 func (x *ClusterReleaseMove) Reset() {
 	*x = ClusterReleaseMove{}
-	mi := &file_cloud_v1_cluster_proto_msgTypes[11]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2349,7 +2455,7 @@ func (x *ClusterReleaseMove) String() string {
 func (*ClusterReleaseMove) ProtoMessage() {}
 
 func (x *ClusterReleaseMove) ProtoReflect() protoreflect.Message {
-	mi := &file_cloud_v1_cluster_proto_msgTypes[11]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2362,7 +2468,7 @@ func (x *ClusterReleaseMove) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterReleaseMove.ProtoReflect.Descriptor instead.
 func (*ClusterReleaseMove) Descriptor() ([]byte, []int) {
-	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{11}
+	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *ClusterReleaseMove) GetCurrent() string {
@@ -2460,7 +2566,7 @@ type ClusterArchitecture struct {
 
 func (x *ClusterArchitecture) Reset() {
 	*x = ClusterArchitecture{}
-	mi := &file_cloud_v1_cluster_proto_msgTypes[12]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2472,7 +2578,7 @@ func (x *ClusterArchitecture) String() string {
 func (*ClusterArchitecture) ProtoMessage() {}
 
 func (x *ClusterArchitecture) ProtoReflect() protoreflect.Message {
-	mi := &file_cloud_v1_cluster_proto_msgTypes[12]
+	mi := &file_cloud_v1_cluster_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2485,7 +2591,7 @@ func (x *ClusterArchitecture) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClusterArchitecture.ProtoReflect.Descriptor instead.
 func (*ClusterArchitecture) Descriptor() ([]byte, []int) {
-	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{12}
+	return file_cloud_v1_cluster_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *ClusterArchitecture) GetResources() []*NetworkArchitectureResource {
@@ -2621,7 +2727,7 @@ const file_cloud_v1_cluster_proto_rawDesc = "" +
 	"\rchannel_minor\x18\x02 \x01(\tR\fchannelMinor\x12\x1c\n" +
 	"\tavailable\x18\x03 \x01(\tR\tavailable\x12\x16\n" +
 	"\x06ending\x18\x04 \x01(\bR\x06ending\x12\x18\n" +
-	"\amessage\x18\x05 \x01(\tR\amessage\"\x8d\x06\n" +
+	"\amessage\x18\x05 \x01(\tR\amessage\"\xce\x06\n" +
 	"\x11PlatformComponent\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12.\n" +
@@ -2648,7 +2754,16 @@ const file_cloud_v1_cluster_proto_rawDesc = "" +
 	"\x10last_error_class\x18\x12 \x01(\tR\x0elastErrorClass\x12#\n" +
 	"\rlast_recovery\x18\x13 \x01(\tR\flastRecovery\x12D\n" +
 	"\x10last_recovery_at\x18\x14 \x01(\v2\x1a.google.protobuf.TimestampR\x0elastRecoveryAt\x12\x1c\n" +
-	"\tunchanged\x18\x15 \x01(\bR\tunchanged\"\xfe\x04\n" +
+	"\tunchanged\x18\x15 \x01(\bR\tunchanged\x12?\n" +
+	"\fwalk_retries\x18\x16 \x03(\v2\x1c.cloud.v1.ComponentWalkRetryR\vwalkRetries\"\xe0\x01\n" +
+	"\x12ComponentWalkRetry\x12\x12\n" +
+	"\x04node\x18\x01 \x01(\tR\x04node\x12\x10\n" +
+	"\x03key\x18\x02 \x01(\tR\x03key\x12\x1a\n" +
+	"\battempts\x18\x03 \x01(\x05R\battempts\x12)\n" +
+	"\x10counted_failures\x18\x04 \x01(\x05R\x0fcountedFailures\x12>\n" +
+	"\rnext_retry_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\vnextRetryAt\x12\x1d\n" +
+	"\n" +
+	"last_error\x18\x06 \x01(\tR\tlastError\"\xfe\x04\n" +
 	"\x0eClusterUpgrade\x12!\n" +
 	"\ffrom_version\x18\x01 \x01(\tR\vfromVersion\x12\x1d\n" +
 	"\n" +
@@ -2779,7 +2894,7 @@ func file_cloud_v1_cluster_proto_rawDescGZIP() []byte {
 }
 
 var file_cloud_v1_cluster_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
-var file_cloud_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 14)
+var file_cloud_v1_cluster_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
 var file_cloud_v1_cluster_proto_goTypes = []any{
 	(ReleaseChannel)(0),                   // 0: cloud.v1.ReleaseChannel
 	(ClusterTier)(0),                      // 1: cloud.v1.ClusterTier
@@ -2797,110 +2912,113 @@ var file_cloud_v1_cluster_proto_goTypes = []any{
 	(*ClusterRollout)(nil),                // 13: cloud.v1.ClusterRollout
 	(*ClusterKubernetes)(nil),             // 14: cloud.v1.ClusterKubernetes
 	(*PlatformComponent)(nil),             // 15: cloud.v1.PlatformComponent
-	(*ClusterUpgrade)(nil),                // 16: cloud.v1.ClusterUpgrade
-	(*ClusterUpgradeNodeGroup)(nil),       // 17: cloud.v1.ClusterUpgradeNodeGroup
-	(*ClusterEndpoint)(nil),               // 18: cloud.v1.ClusterEndpoint
-	(*ClusterTeardown)(nil),               // 19: cloud.v1.ClusterTeardown
-	(*ClusterReleaseMove)(nil),            // 20: cloud.v1.ClusterReleaseMove
-	(*ClusterArchitecture)(nil),           // 21: cloud.v1.ClusterArchitecture
-	nil,                                   // 22: cloud.v1.Cluster.LabelsEntry
-	(*timestamppb.Timestamp)(nil),         // 23: google.protobuf.Timestamp
-	(*ClusterNetwork)(nil),                // 24: cloud.v1.ClusterNetwork
-	(*ControlPlaneSpec)(nil),              // 25: cloud.v1.ControlPlaneSpec
-	(*AccessSpec)(nil),                    // 26: cloud.v1.AccessSpec
-	(*AwsClusterSpec)(nil),                // 27: cloud.v1.AwsClusterSpec
-	(*Condition)(nil),                     // 28: cloud.v1.Condition
-	(*NetworkResources)(nil),              // 29: cloud.v1.NetworkResources
-	(*AwsClusterStatus)(nil),              // 30: cloud.v1.AwsClusterStatus
-	(*ImportStatus)(nil),                  // 31: cloud.v1.ImportStatus
-	(*ImportedResource)(nil),              // 32: cloud.v1.ImportedResource
-	(*ManagedResource)(nil),               // 33: cloud.v1.ManagedResource
-	(*ClusterDeprecations)(nil),           // 34: cloud.v1.ClusterDeprecations
-	(*Event)(nil),                         // 35: cloud.v1.Event
-	(*Freeze)(nil),                        // 36: cloud.v1.Freeze
-	(*ClusterRecommendations)(nil),        // 37: cloud.v1.ClusterRecommendations
-	(*CodeChange)(nil),                    // 38: cloud.v1.CodeChange
-	(*CatalogChange)(nil),                 // 39: cloud.v1.CatalogChange
-	(*NodeGroupStatus)(nil),               // 40: cloud.v1.NodeGroupStatus
-	(*ClusterNodeCounts)(nil),             // 41: cloud.v1.ClusterNodeCounts
-	(*ClusterViolationCounts)(nil),        // 42: cloud.v1.ClusterViolationCounts
-	(*ClusterViolationEventCounts)(nil),   // 43: cloud.v1.ClusterViolationEventCounts
-	(*ClusterReachability)(nil),           // 44: cloud.v1.ClusterReachability
-	(ComponentPhase)(0),                   // 45: cloud.v1.ComponentPhase
-	(ManagedResourceState)(0),             // 46: cloud.v1.ManagedResourceState
-	(*NetworkArchitectureResource)(nil),   // 47: cloud.v1.NetworkArchitectureResource
-	(*NetworkArchitectureConnection)(nil), // 48: cloud.v1.NetworkArchitectureConnection
+	(*ComponentWalkRetry)(nil),            // 16: cloud.v1.ComponentWalkRetry
+	(*ClusterUpgrade)(nil),                // 17: cloud.v1.ClusterUpgrade
+	(*ClusterUpgradeNodeGroup)(nil),       // 18: cloud.v1.ClusterUpgradeNodeGroup
+	(*ClusterEndpoint)(nil),               // 19: cloud.v1.ClusterEndpoint
+	(*ClusterTeardown)(nil),               // 20: cloud.v1.ClusterTeardown
+	(*ClusterReleaseMove)(nil),            // 21: cloud.v1.ClusterReleaseMove
+	(*ClusterArchitecture)(nil),           // 22: cloud.v1.ClusterArchitecture
+	nil,                                   // 23: cloud.v1.Cluster.LabelsEntry
+	(*timestamppb.Timestamp)(nil),         // 24: google.protobuf.Timestamp
+	(*ClusterNetwork)(nil),                // 25: cloud.v1.ClusterNetwork
+	(*ControlPlaneSpec)(nil),              // 26: cloud.v1.ControlPlaneSpec
+	(*AccessSpec)(nil),                    // 27: cloud.v1.AccessSpec
+	(*AwsClusterSpec)(nil),                // 28: cloud.v1.AwsClusterSpec
+	(*Condition)(nil),                     // 29: cloud.v1.Condition
+	(*NetworkResources)(nil),              // 30: cloud.v1.NetworkResources
+	(*AwsClusterStatus)(nil),              // 31: cloud.v1.AwsClusterStatus
+	(*ImportStatus)(nil),                  // 32: cloud.v1.ImportStatus
+	(*ImportedResource)(nil),              // 33: cloud.v1.ImportedResource
+	(*ManagedResource)(nil),               // 34: cloud.v1.ManagedResource
+	(*ClusterDeprecations)(nil),           // 35: cloud.v1.ClusterDeprecations
+	(*Event)(nil),                         // 36: cloud.v1.Event
+	(*Freeze)(nil),                        // 37: cloud.v1.Freeze
+	(*ClusterRecommendations)(nil),        // 38: cloud.v1.ClusterRecommendations
+	(*CodeChange)(nil),                    // 39: cloud.v1.CodeChange
+	(*CatalogChange)(nil),                 // 40: cloud.v1.CatalogChange
+	(*NodeGroupStatus)(nil),               // 41: cloud.v1.NodeGroupStatus
+	(*ClusterNodeCounts)(nil),             // 42: cloud.v1.ClusterNodeCounts
+	(*ClusterViolationCounts)(nil),        // 43: cloud.v1.ClusterViolationCounts
+	(*ClusterViolationEventCounts)(nil),   // 44: cloud.v1.ClusterViolationEventCounts
+	(*ClusterReachability)(nil),           // 45: cloud.v1.ClusterReachability
+	(ComponentPhase)(0),                   // 46: cloud.v1.ComponentPhase
+	(ManagedResourceState)(0),             // 47: cloud.v1.ManagedResourceState
+	(*NetworkArchitectureResource)(nil),   // 48: cloud.v1.NetworkArchitectureResource
+	(*NetworkArchitectureConnection)(nil), // 49: cloud.v1.NetworkArchitectureConnection
 }
 var file_cloud_v1_cluster_proto_depIdxs = []int32{
-	22, // 0: cloud.v1.Cluster.labels:type_name -> cloud.v1.Cluster.LabelsEntry
+	23, // 0: cloud.v1.Cluster.labels:type_name -> cloud.v1.Cluster.LabelsEntry
 	10, // 1: cloud.v1.Cluster.spec:type_name -> cloud.v1.ClusterSpec
 	12, // 2: cloud.v1.Cluster.status:type_name -> cloud.v1.ClusterStatus
-	23, // 3: cloud.v1.Cluster.create_time:type_name -> google.protobuf.Timestamp
-	23, // 4: cloud.v1.Cluster.update_time:type_name -> google.protobuf.Timestamp
-	24, // 5: cloud.v1.ClusterSpec.network:type_name -> cloud.v1.ClusterNetwork
-	25, // 6: cloud.v1.ClusterSpec.control_plane:type_name -> cloud.v1.ControlPlaneSpec
-	26, // 7: cloud.v1.ClusterSpec.access:type_name -> cloud.v1.AccessSpec
+	24, // 3: cloud.v1.Cluster.create_time:type_name -> google.protobuf.Timestamp
+	24, // 4: cloud.v1.Cluster.update_time:type_name -> google.protobuf.Timestamp
+	25, // 5: cloud.v1.ClusterSpec.network:type_name -> cloud.v1.ClusterNetwork
+	26, // 6: cloud.v1.ClusterSpec.control_plane:type_name -> cloud.v1.ControlPlaneSpec
+	27, // 7: cloud.v1.ClusterSpec.access:type_name -> cloud.v1.AccessSpec
 	0,  // 8: cloud.v1.ClusterSpec.release_channel:type_name -> cloud.v1.ReleaseChannel
 	1,  // 9: cloud.v1.ClusterSpec.tier:type_name -> cloud.v1.ClusterTier
 	3,  // 10: cloud.v1.ClusterSpec.upgrade_mode:type_name -> cloud.v1.UpgradeMode
 	11, // 11: cloud.v1.ClusterSpec.maintenance_window:type_name -> cloud.v1.MaintenanceWindow
-	27, // 12: cloud.v1.ClusterSpec.aws:type_name -> cloud.v1.AwsClusterSpec
+	28, // 12: cloud.v1.ClusterSpec.aws:type_name -> cloud.v1.AwsClusterSpec
 	2,  // 13: cloud.v1.MaintenanceWindow.days:type_name -> cloud.v1.Weekday
 	1,  // 14: cloud.v1.ClusterStatus.tier:type_name -> cloud.v1.ClusterTier
 	4,  // 15: cloud.v1.ClusterStatus.state:type_name -> cloud.v1.ClusterState
-	28, // 16: cloud.v1.ClusterStatus.conditions:type_name -> cloud.v1.Condition
-	18, // 17: cloud.v1.ClusterStatus.endpoint:type_name -> cloud.v1.ClusterEndpoint
-	29, // 18: cloud.v1.ClusterStatus.network:type_name -> cloud.v1.NetworkResources
-	30, // 19: cloud.v1.ClusterStatus.aws:type_name -> cloud.v1.AwsClusterStatus
-	31, // 20: cloud.v1.ClusterStatus.import:type_name -> cloud.v1.ImportStatus
-	32, // 21: cloud.v1.ClusterStatus.carried_over:type_name -> cloud.v1.ImportedResource
-	33, // 22: cloud.v1.ClusterStatus.managed_resources:type_name -> cloud.v1.ManagedResource
-	16, // 23: cloud.v1.ClusterStatus.upgrade:type_name -> cloud.v1.ClusterUpgrade
+	29, // 16: cloud.v1.ClusterStatus.conditions:type_name -> cloud.v1.Condition
+	19, // 17: cloud.v1.ClusterStatus.endpoint:type_name -> cloud.v1.ClusterEndpoint
+	30, // 18: cloud.v1.ClusterStatus.network:type_name -> cloud.v1.NetworkResources
+	31, // 19: cloud.v1.ClusterStatus.aws:type_name -> cloud.v1.AwsClusterStatus
+	32, // 20: cloud.v1.ClusterStatus.import:type_name -> cloud.v1.ImportStatus
+	33, // 21: cloud.v1.ClusterStatus.carried_over:type_name -> cloud.v1.ImportedResource
+	34, // 22: cloud.v1.ClusterStatus.managed_resources:type_name -> cloud.v1.ManagedResource
+	17, // 23: cloud.v1.ClusterStatus.upgrade:type_name -> cloud.v1.ClusterUpgrade
 	15, // 24: cloud.v1.ClusterStatus.platform_components:type_name -> cloud.v1.PlatformComponent
-	34, // 25: cloud.v1.ClusterStatus.deprecations:type_name -> cloud.v1.ClusterDeprecations
-	35, // 26: cloud.v1.ClusterStatus.recent_events:type_name -> cloud.v1.Event
-	36, // 27: cloud.v1.ClusterStatus.freeze:type_name -> cloud.v1.Freeze
-	37, // 28: cloud.v1.ClusterStatus.recommendations:type_name -> cloud.v1.ClusterRecommendations
+	35, // 25: cloud.v1.ClusterStatus.deprecations:type_name -> cloud.v1.ClusterDeprecations
+	36, // 26: cloud.v1.ClusterStatus.recent_events:type_name -> cloud.v1.Event
+	37, // 27: cloud.v1.ClusterStatus.freeze:type_name -> cloud.v1.Freeze
+	38, // 28: cloud.v1.ClusterStatus.recommendations:type_name -> cloud.v1.ClusterRecommendations
 	14, // 29: cloud.v1.ClusterStatus.kubernetes:type_name -> cloud.v1.ClusterKubernetes
 	13, // 30: cloud.v1.ClusterStatus.rollout:type_name -> cloud.v1.ClusterRollout
-	19, // 31: cloud.v1.ClusterStatus.teardown:type_name -> cloud.v1.ClusterTeardown
-	19, // 32: cloud.v1.ClusterStatus.node_teardown:type_name -> cloud.v1.ClusterTeardown
-	19, // 33: cloud.v1.ClusterStatus.cloud_sweep:type_name -> cloud.v1.ClusterTeardown
-	20, // 34: cloud.v1.ClusterStatus.release_move:type_name -> cloud.v1.ClusterReleaseMove
-	38, // 35: cloud.v1.ClusterStatus.code_change:type_name -> cloud.v1.CodeChange
-	39, // 36: cloud.v1.ClusterStatus.catalog_change:type_name -> cloud.v1.CatalogChange
-	40, // 37: cloud.v1.ClusterStatus.node_groups:type_name -> cloud.v1.NodeGroupStatus
-	41, // 38: cloud.v1.ClusterStatus.nodes:type_name -> cloud.v1.ClusterNodeCounts
-	42, // 39: cloud.v1.ClusterStatus.violations:type_name -> cloud.v1.ClusterViolationCounts
-	43, // 40: cloud.v1.ClusterStatus.violation_events:type_name -> cloud.v1.ClusterViolationEventCounts
-	44, // 41: cloud.v1.ClusterStatus.reachable:type_name -> cloud.v1.ClusterReachability
-	21, // 42: cloud.v1.ClusterStatus.architecture:type_name -> cloud.v1.ClusterArchitecture
-	23, // 43: cloud.v1.ClusterRollout.start_time:type_name -> google.protobuf.Timestamp
-	23, // 44: cloud.v1.ClusterRollout.finish_time:type_name -> google.protobuf.Timestamp
+	20, // 31: cloud.v1.ClusterStatus.teardown:type_name -> cloud.v1.ClusterTeardown
+	20, // 32: cloud.v1.ClusterStatus.node_teardown:type_name -> cloud.v1.ClusterTeardown
+	20, // 33: cloud.v1.ClusterStatus.cloud_sweep:type_name -> cloud.v1.ClusterTeardown
+	21, // 34: cloud.v1.ClusterStatus.release_move:type_name -> cloud.v1.ClusterReleaseMove
+	39, // 35: cloud.v1.ClusterStatus.code_change:type_name -> cloud.v1.CodeChange
+	40, // 36: cloud.v1.ClusterStatus.catalog_change:type_name -> cloud.v1.CatalogChange
+	41, // 37: cloud.v1.ClusterStatus.node_groups:type_name -> cloud.v1.NodeGroupStatus
+	42, // 38: cloud.v1.ClusterStatus.nodes:type_name -> cloud.v1.ClusterNodeCounts
+	43, // 39: cloud.v1.ClusterStatus.violations:type_name -> cloud.v1.ClusterViolationCounts
+	44, // 40: cloud.v1.ClusterStatus.violation_events:type_name -> cloud.v1.ClusterViolationEventCounts
+	45, // 41: cloud.v1.ClusterStatus.reachable:type_name -> cloud.v1.ClusterReachability
+	22, // 42: cloud.v1.ClusterStatus.architecture:type_name -> cloud.v1.ClusterArchitecture
+	24, // 43: cloud.v1.ClusterRollout.start_time:type_name -> google.protobuf.Timestamp
+	24, // 44: cloud.v1.ClusterRollout.finish_time:type_name -> google.protobuf.Timestamp
 	5,  // 45: cloud.v1.ClusterRollout.result:type_name -> cloud.v1.ClusterRolloutResult
-	45, // 46: cloud.v1.PlatformComponent.phase:type_name -> cloud.v1.ComponentPhase
-	23, // 47: cloud.v1.PlatformComponent.since:type_name -> google.protobuf.Timestamp
-	23, // 48: cloud.v1.PlatformComponent.next_retry_at:type_name -> google.protobuf.Timestamp
-	23, // 49: cloud.v1.PlatformComponent.last_recovery_at:type_name -> google.protobuf.Timestamp
-	6,  // 50: cloud.v1.ClusterUpgrade.phase:type_name -> cloud.v1.ClusterUpgradePhase
-	23, // 51: cloud.v1.ClusterUpgrade.start_time:type_name -> google.protobuf.Timestamp
-	17, // 52: cloud.v1.ClusterUpgrade.node_groups:type_name -> cloud.v1.ClusterUpgradeNodeGroup
-	23, // 53: cloud.v1.ClusterUpgrade.phase_start_time:type_name -> google.protobuf.Timestamp
-	6,  // 54: cloud.v1.ClusterUpgrade.skipped_steps:type_name -> cloud.v1.ClusterUpgradePhase
-	46, // 55: cloud.v1.ClusterUpgradeNodeGroup.state:type_name -> cloud.v1.ManagedResourceState
-	23, // 56: cloud.v1.ClusterTeardown.start_time:type_name -> google.protobuf.Timestamp
-	23, // 57: cloud.v1.ClusterTeardown.finish_time:type_name -> google.protobuf.Timestamp
-	7,  // 58: cloud.v1.ClusterTeardown.result:type_name -> cloud.v1.ClusterTeardownResult
-	8,  // 59: cloud.v1.ClusterReleaseMove.phase:type_name -> cloud.v1.ClusterReleaseMovePhase
-	23, // 60: cloud.v1.ClusterReleaseMove.start_time:type_name -> google.protobuf.Timestamp
-	23, // 61: cloud.v1.ClusterReleaseMove.component_start_time:type_name -> google.protobuf.Timestamp
-	47, // 62: cloud.v1.ClusterArchitecture.resources:type_name -> cloud.v1.NetworkArchitectureResource
-	48, // 63: cloud.v1.ClusterArchitecture.connections:type_name -> cloud.v1.NetworkArchitectureConnection
-	64, // [64:64] is the sub-list for method output_type
-	64, // [64:64] is the sub-list for method input_type
-	64, // [64:64] is the sub-list for extension type_name
-	64, // [64:64] is the sub-list for extension extendee
-	0,  // [0:64] is the sub-list for field type_name
+	46, // 46: cloud.v1.PlatformComponent.phase:type_name -> cloud.v1.ComponentPhase
+	24, // 47: cloud.v1.PlatformComponent.since:type_name -> google.protobuf.Timestamp
+	24, // 48: cloud.v1.PlatformComponent.next_retry_at:type_name -> google.protobuf.Timestamp
+	24, // 49: cloud.v1.PlatformComponent.last_recovery_at:type_name -> google.protobuf.Timestamp
+	16, // 50: cloud.v1.PlatformComponent.walk_retries:type_name -> cloud.v1.ComponentWalkRetry
+	24, // 51: cloud.v1.ComponentWalkRetry.next_retry_at:type_name -> google.protobuf.Timestamp
+	6,  // 52: cloud.v1.ClusterUpgrade.phase:type_name -> cloud.v1.ClusterUpgradePhase
+	24, // 53: cloud.v1.ClusterUpgrade.start_time:type_name -> google.protobuf.Timestamp
+	18, // 54: cloud.v1.ClusterUpgrade.node_groups:type_name -> cloud.v1.ClusterUpgradeNodeGroup
+	24, // 55: cloud.v1.ClusterUpgrade.phase_start_time:type_name -> google.protobuf.Timestamp
+	6,  // 56: cloud.v1.ClusterUpgrade.skipped_steps:type_name -> cloud.v1.ClusterUpgradePhase
+	47, // 57: cloud.v1.ClusterUpgradeNodeGroup.state:type_name -> cloud.v1.ManagedResourceState
+	24, // 58: cloud.v1.ClusterTeardown.start_time:type_name -> google.protobuf.Timestamp
+	24, // 59: cloud.v1.ClusterTeardown.finish_time:type_name -> google.protobuf.Timestamp
+	7,  // 60: cloud.v1.ClusterTeardown.result:type_name -> cloud.v1.ClusterTeardownResult
+	8,  // 61: cloud.v1.ClusterReleaseMove.phase:type_name -> cloud.v1.ClusterReleaseMovePhase
+	24, // 62: cloud.v1.ClusterReleaseMove.start_time:type_name -> google.protobuf.Timestamp
+	24, // 63: cloud.v1.ClusterReleaseMove.component_start_time:type_name -> google.protobuf.Timestamp
+	48, // 64: cloud.v1.ClusterArchitecture.resources:type_name -> cloud.v1.NetworkArchitectureResource
+	49, // 65: cloud.v1.ClusterArchitecture.connections:type_name -> cloud.v1.NetworkArchitectureConnection
+	66, // [66:66] is the sub-list for method output_type
+	66, // [66:66] is the sub-list for method input_type
+	66, // [66:66] is the sub-list for extension type_name
+	66, // [66:66] is the sub-list for extension extendee
+	0,  // [0:66] is the sub-list for field type_name
 }
 
 func init() { file_cloud_v1_cluster_proto_init() }
@@ -2935,7 +3053,7 @@ func file_cloud_v1_cluster_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cloud_v1_cluster_proto_rawDesc), len(file_cloud_v1_cluster_proto_rawDesc)),
 			NumEnums:      9,
-			NumMessages:   14,
+			NumMessages:   15,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

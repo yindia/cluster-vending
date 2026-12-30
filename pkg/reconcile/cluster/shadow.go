@@ -68,12 +68,40 @@ func (s *Reconciler) shadowWalk(ctx context.Context, p shadowPass) {
 
 // shadowReport plans the walk and compares it with the pass.
 func (s *Reconciler) shadowReport(ctx context.Context, p shadowPass) (shadowReport, error) {
-	plan, err := withOIDCProviderARN(p.plan, s.oidcProviderARN(ctx, p.plan))
+	in, err := s.walkInput(ctx, p.row, p.in, p.plan)
 	if err != nil {
 		return shadowReport{}, err
 	}
-	p.plan = plan
-	set, err := comparableSet(p.in.Entries, p.plan, func() ([]component.Definition, error) {
+	res, err := walk.Plan(ctx, s.deps.Components, in.input)
+	if err != nil {
+		return shadowReport{}, err
+	}
+	report := compareShadow(shadowCompare{graph: in.input.Graph, result: res, external: in.input.External, components: p.components,
+		written: p.gate.writtenComponents(), rolloutJudged: in.input.Target.Workload != nil,
+		iamFailures: iamFailures(in.plan, in.set.desired, p.views), attachmentsReady: attachmentsReady(in.plan, p.views)})
+	report.notComparable = in.set.notComparable
+	return report, nil
+}
+
+// walkInput is what the component walk is given over a pass's plan, the
+// same for the shadow and for --component-walk=on: the plan with the
+// cluster's OIDC provider ARN in its IRSA roles (a copy), the comparable
+// set (comparableSet), its graph with the infrastructure nodes and their
+// states (shadowExternal). Retries, the policy and the clock are the
+// caller's.
+type walkInputs struct {
+	plan  crossplaneaws.PlatformPlan
+	set   shadowSet
+	input walk.Input
+}
+
+func (s *Reconciler) walkInput(ctx context.Context, row *model.Cluster, in component.PlatformInput,
+	plan crossplaneaws.PlatformPlan) (walkInputs, error) {
+	plan, err := withOIDCProviderARN(plan, s.oidcProviderARN(ctx, plan))
+	if err != nil {
+		return walkInputs{}, err
+	}
+	set, err := comparableSet(in.Entries, plan, func() ([]component.Definition, error) {
 		defs, err := s.deps.Platform.Definitions(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read the component catalog: %w", err)
@@ -81,27 +109,19 @@ func (s *Reconciler) shadowReport(ctx context.Context, p shadowPass) (shadowRepo
 		return component.DefinitionsOf(defs), nil
 	})
 	if err != nil {
-		return shadowReport{}, err
+		return walkInputs{}, err
 	}
 	graph, err := component.Graph(set.defs, component.Infrastructure()...)
 	if err != nil {
-		return shadowReport{}, fmt.Errorf("component graph: %w", err)
+		return walkInputs{}, fmt.Errorf("component graph: %w", err)
 	}
-	external, err := s.shadowExternal(ctx, p.row)
+	external, err := s.shadowExternal(ctx, row)
 	if err != nil {
-		return shadowReport{}, err
+		return walkInputs{}, err
 	}
-	target := contract.Target{TenantID: p.row.TenantID, ClusterID: p.row.ID, Prefix: p.in.Plan.ClusterPrefix, Namespace: p.in.Plan.Namespace}
-	res, err := walk.Plan(ctx, s.deps.Components, walk.Input{Graph: graph, Desired: set.desired, External: external,
-		Target: target, Now: now()})
-	if err != nil {
-		return shadowReport{}, err
-	}
-	report := compareShadow(shadowCompare{graph: graph, result: res, external: external, components: p.components,
-		written: p.gate.writtenComponents(), rolloutJudged: target.Workload != nil,
-		iamFailures: iamFailures(p.plan, set.desired, p.views), attachmentsReady: attachmentsReady(p.plan, p.views)})
-	report.notComparable = set.notComparable
-	return report, nil
+	target := contract.Target{TenantID: row.TenantID, ClusterID: row.ID, Prefix: in.Plan.ClusterPrefix, Namespace: in.Plan.Namespace}
+	return walkInputs{plan: plan, set: set, input: walk.Input{Graph: graph, Desired: set.desired, External: external,
+		Target: target, Now: now()}}, nil
 }
 
 // shadowExternal are the infrastructure nodes' states as this pass knows

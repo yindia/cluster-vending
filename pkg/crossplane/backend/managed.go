@@ -192,4 +192,21 @@ func (m *Managed) apply(ctx context.Context, t contract.Target, c contract.Compo
 	return nil
 }
 
-var _ contract.Backend = (*Managed)(nil)
+// Retry implements contract.Retrier: only the reconcile request of Update,
+// on each of the component's objects that failed; nothing is written,
+// pruned or deleted.
+func (m *Managed) Retry(ctx context.Context, t contract.Target, c contract.Component) error {
+	d, err := prepare(t, c)
+	if err != nil {
+		return err
+	}
+	if err := m.retryFailed(ctx, t, c, d); err != nil {
+		return classifyManaged(fmt.Errorf("crossplane: retry component %s: %w", c.Name, err))
+	}
+	return nil
+}
+
+var (
+	_ contract.Backend = (*Managed)(nil)
+	_ contract.Retrier = (*Managed)(nil)
+)

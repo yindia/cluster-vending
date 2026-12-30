@@ -202,6 +202,9 @@ func (s *Reconciler) installPlatform(ctx context.Context, row *model.Cluster) (*
 		p := unavailable(in.Entries, release, problem)
 		p.move, p.catalog = move, storedStatus(row).GetCatalogChange()
 		s.describe(ctx, row, in.Plan.Namespace, p, nil)
+		if s.walkOn() {
+			carryRetries(row, p.components)
+		}
 		return p, nil
 	}
 	if len(records) == 0 {
@@ -228,6 +231,15 @@ func (s *Reconciler) installPlatform(ctx context.Context, row *model.Cluster) (*
 		ctx = withRetry(ctx, retryWith(row.Retry, r, now()))
 	}
 	plan = catalog.plan(plan)
+	// --component-walk=on (walk_on.go): the walk decides which component's
+	// Releases are written this pass, in the graph's order; the catalog
+	// change still lets one changed definition through at a time.
+	var walking *walked
+	if s.walkOn() {
+		plan.OrderByRequires = true
+		walking = s.runWalk(ctx, row, in, plan, gate)
+		plan.ReleaseGate = gate.walkDecide(walking)
+	}
 	plan.ReleaseGate = catalog.releaseGate(gate, plan.ReleaseGate)
 	owner := reconcile.Owner{TenantID: row.TenantID, CloudAccountID: row.CloudAccountID, Kind: model.OwnerClusterComponents, ID: row.ID}
 	inventory := catalog.inventory(ctx, gate, in.Plan.ClusterPrefix, s.deps.Inventory(owner))
@@ -256,11 +268,13 @@ func (s *Reconciler) installPlatform(ctx context.Context, row *model.Cluster) (*
 			gate.markUnchanged(pc, plan, c)
 		}
 	}
+	walking.report(components)
 	catalog.report(components)
 	// --component-walk=shadow: the walk's plan of this pass, logged only.
 	s.shadowWalk(ctx, shadowPass{row: row, in: in, plan: plan, components: components, views: views, gate: gate})
 	p := &platform{release: release, components: components, move: move, catalog: catalog.status(), holdPool: catalog.holdPool()}
 	s.describe(ctx, row, in.Plan.Namespace, p, objects)
+	walking.recordRetries(p.components)
 	explainTakenOver(row, p.components)
 	return p, nil
 }

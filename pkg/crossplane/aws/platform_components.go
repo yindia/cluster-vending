@@ -158,6 +158,11 @@ type PlatformPlan struct {
 	// now (the digest differs from the live one, nothing else of the
 	// cluster is installing). Nil: every Release is applied.
 	ReleaseGate func(ctx context.Context, release *unstructured.Unstructured) sequence.Decision
+	// OrderByRequires: the component walk (PROP-08) orders the components,
+	// so a component waits for the components it requires only, never for
+	// a lower Sequence. The Usages that order the deletion are the same,
+	// each written once the owner has both of its Releases.
+	OrderByRequires bool
 }
 
 // HelmReleaseObjectName is the name of the Release object of a Helm
@@ -313,7 +318,9 @@ func PlatformSet(p PlatformPlan) sequence.Set {
 				continue
 			}
 			if name, ok := last[lower.Name]; ok {
-				after = append(after, p.installed(name)...)
+				if !p.OrderByRequires {
+					after = append(after, p.installed(name)...)
+				}
 				users = append(users, name)
 			}
 		}
@@ -322,10 +329,15 @@ func PlatformSet(p PlatformPlan) sequence.Set {
 			if !ok {
 				name, ok = p.External[req]
 			}
-			if ok && !slices.Contains(users, name) {
-				after = append(after, p.installed(name)...)
-				users = append(users, name)
+			if !ok {
+				continue
 			}
+			if !slices.Contains(users, name) {
+				users = append(users, name)
+			} else if !p.OrderByRequires {
+				continue // waited for already, as a lower sequence
+			}
+			after = append(after, p.installed(name)...)
 		}
 		var attachments []string
 		if c.IAM != nil {
@@ -384,8 +396,13 @@ func PlatformSet(p PlatformPlan) sequence.Set {
 			// gate of its own (asking the same gate twice is not its
 			// contract): it is applied once the owner has the user. Apply
 			// remembers a Release as it writes it, so the Usage follows in
-			// the next pass.
-			set[i].Build = p.afterUser(u, by)
+			// the next pass. Ordered by requires only, the Release it uses
+			// may be written after its user: the Usage waits for both.
+			of := ""
+			if p.OrderByRequires && u.Spec.Of.ResourceRef != nil && u.Spec.Of.Kind == HelmReleaseGVK.Kind {
+				of = u.Spec.Of.ResourceRef.Name
+			}
+			set[i].Build = p.afterUser(u, by, of)
 		}
 	}
 	return set
@@ -396,10 +413,13 @@ func PlatformSet(p PlatformPlan) sequence.Set {
 // that does not exist protects nothing, is never garbage-collected, and
 // blocks the deletion of what it uses once the Release is dropped before it
 // ever installed.
-func (p PlatformPlan) afterUser(u *protectionv1beta1.Usage, by string) func(context.Context, sequence.Observed) (client.Object, string, error) {
+// of, when set, is the Release the Usage uses: it waits for that one too.
+func (p PlatformPlan) afterUser(u *protectionv1beta1.Usage, by, of string) func(context.Context, sequence.Observed) (client.Object, string, error) {
 	return func(_ context.Context, seen sequence.Observed) (client.Object, string, error) {
-		if seen == nil || !seen.Owned(p.named(by)) {
-			return nil, "the Helm release " + by + " to be written", nil
+		for _, name := range []string{by, of} {
+			if name != "" && (seen == nil || !seen.Owned(p.named(name))) {
+				return nil, "the Helm release " + name + " to be written", nil
+			}
 		}
 		return u, "", nil
 	}

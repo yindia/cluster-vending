@@ -151,6 +151,14 @@ type HelmCompanion struct {
 	Values  map[string]any
 }
 
+// Retrier is a Backend that can ask its delivery to try a Failed
+// component again without writing its spec: what a caller that writes the
+// spec itself (PROP-08 step 4d-1, today's applier) uses for the walk's
+// retry instead of Update.
+type Retrier interface {
+	Retry(ctx context.Context, t Target, c Component) error
+}
+
 // Backend is what one engine does to a kind's components. Every method is
 // idempotent: the walk calls them again on the next pass until the status
 // says the step is done.

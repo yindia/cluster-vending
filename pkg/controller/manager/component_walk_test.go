@@ -18,12 +18,17 @@ func TestWithComponentWalk(t *testing.T) {
 			t.Errorf("%q: engines %v (%v), want none", mode, d.Components, err)
 		}
 	}
-	var d reconcile.Deps
-	if err := withComponentWalk(&d, config.ComponentWalkShadow, fake.NewClientBuilder().Build(), discard); err != nil ||
-		d.Components == nil || d.ComponentWalk != config.ComponentWalkShadow {
-		t.Errorf("shadow: %+v (%v), want the engines", d.ComponentWalk, err)
+	for _, mode := range []config.ComponentWalk{config.ComponentWalkShadow, config.ComponentWalkOn} {
+		var d reconcile.Deps
+		if err := withComponentWalk(&d, mode, fake.NewClientBuilder().Build(), discard); err != nil ||
+			d.Components == nil || d.ComponentWalk != mode {
+			t.Errorf("%s: %+v (%v), want the engines", mode, d.ComponentWalk, err)
+		}
 	}
-	if err := withComponentWalk(&d, config.ComponentWalkShadow, nil, discard); err == nil {
-		t.Error("shadow without a management client: no error")
+	var d reconcile.Deps
+	for _, mode := range []config.ComponentWalk{config.ComponentWalkShadow, config.ComponentWalkOn} {
+		if err := withComponentWalk(&d, mode, nil, discard); err == nil {
+			t.Errorf("%s without a management client: no error", mode)
+		}
 	}
 }

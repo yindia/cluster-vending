@@ -195,18 +195,52 @@ func (s *Reconciler) clearFailedHooks(ctx context.Context, row *model.Cluster, n
 // PlatformRetryAt is the earliest time a platform component's failed Helm
 // release is tried again, as the row's recorded status has it: the cluster
 // is looked at again then although it is RUNNING (the pause is lifted by a
-// pass, and no event says when). false when no component is backing off.
-// Tenant components are lifted by whichever pass comes next.
+// pass, and no event says when). With --component-walk=on it is also the
+// earliest retry of the walk (walk_retries: a component's or its cloud
+// resources node's), which no event announces either. false when no
+// component is backing off. Tenant components are lifted by whichever
+// pass comes next.
 func PlatformRetryAt(row *model.Cluster) (time.Time, bool) {
 	var first time.Time
-	for _, c := range storedStatus(row).GetPlatformComponents() {
-		t := c.GetNextRetryAt()
-		if t == nil || c.GetAttempts() == 0 || c.GetPhase() == cloudv1.ComponentPhase_COMPONENT_PHASE_READY {
-			continue
+	consider := func(t *timestamppb.Timestamp) {
+		if t == nil {
+			return
 		}
 		if at := t.AsTime(); first.IsZero() || at.Before(first) {
 			first = at
 		}
 	}
+	for _, c := range storedStatus(row).GetPlatformComponents() {
+		for _, r := range c.GetWalkRetries() {
+			if r.GetAttempts() > 0 {
+				consider(r.GetNextRetryAt())
+			}
+		}
+		t := c.GetNextRetryAt()
+		if t == nil || c.GetAttempts() == 0 || c.GetPhase() == cloudv1.ComponentPhase_COMPONENT_PHASE_READY {
+			continue
+		}
+		consider(t)
+	}
 	return first, !first.IsZero()
+}
+
+// watchWalked is watchRelease with --component-walk=on: the walk owns the
+// component's retries, so there is no backoff pause, no failed-hook
+// cleanup and no automatic stuck-release recovery here. A pause the
+// reconciler set before is lifted (liftOwnPauses does it for every
+// Release; this is the one the phase is about, read now), and a retry a
+// person asked for (cluster retry --component, or the recovery a release
+// move or catalog change asks for) still recovers a stuck release and
+// tells provider-helm to act now (retryRelease).
+func (s *Reconciler) watchWalked(ctx context.Context, row *model.Cluster, namespace, object string,
+	c *cloudv1.PlatformComponent, d *releaseDetail, at time.Time) {
+	c.Digest, c.Revision, c.ChartVersion = d.Digest, d.Revision, d.ChartVersion
+	if d.PausedByUs {
+		s.setBackoff(ctx, row, namespace, object, time.Time{}, false)
+	}
+	if retrying(ctx, c.GetName()) {
+		c.Recoveries = 0
+		s.retryRelease(ctx, row, namespace, object, c, d, at)
+	}
 }

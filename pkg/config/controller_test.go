@@ -238,8 +238,9 @@ func TestLoadControllerScanWorkersAndRateLimits(t *testing.T) {
 }
 
 // --component-walk is off unless set to shadow, where the component walk
-// plans next to the Helm gate and only logs; anything else (on is not
-// built yet) refuses to start.
+// plans next to the Helm gate and only logs, or on, where the walk decides
+// what the platform components' apply writes; anything else refuses to
+// start.
 func TestComponentWalk(t *testing.T) {
 	cfg, err := config.LoadController(nil, lookupIn(management(nil)), nil)
 	if err != nil || cfg.ComponentWalk != config.ComponentWalkOff {
@@ -249,9 +250,13 @@ func TestComponentWalk(t *testing.T) {
 	if err != nil || cfg.ComponentWalk != config.ComponentWalkShadow {
 		t.Errorf("CV_COMPONENT_WALK=shadow: %q (%v), want shadow", cfg.ComponentWalk, err)
 	}
-	for _, v := range []string{"on", "Shadow", "true"} {
+	cfg, err = config.LoadController(lookupIn(map[string]string{config.FlagComponentWalk: "on"}), lookupIn(management(nil)), nil)
+	if err != nil || cfg.ComponentWalk != config.ComponentWalkOn {
+		t.Errorf("--component-walk=on: %q (%v), want on", cfg.ComponentWalk, err)
+	}
+	for _, v := range []string{"On", "Shadow", "true"} {
 		_, err := config.LoadController(lookupIn(map[string]string{config.FlagComponentWalk: v}), lookupIn(management(nil)), nil)
-		if err == nil || !strings.Contains(err.Error(), "--"+config.FlagComponentWalk) || !strings.Contains(err.Error(), "off or shadow") {
+		if err == nil || !strings.Contains(err.Error(), "--"+config.FlagComponentWalk) || !strings.Contains(err.Error(), "off, shadow or on") {
 			t.Errorf("%q: %v, want an error naming the flag and its values", v, err)
 		}
 	}

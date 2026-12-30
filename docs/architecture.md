@@ -764,6 +764,27 @@ controller manages it around that
   failed components, recovers a stuck revision at once, and restarts a failed or
   timed-out automatic upgrade. It answers per item what happens (`Retry`, `Fix`,
   `Nothing`).
+- **`--component-walk=on`** (PROP-08 step 4d-1; default `off`). The component
+  walk decides, the apply writes. Each pass walks the platform components' graph
+  (`pkg/reconcile/cluster/walk_on.go`) before `PlatformSet` is applied: a
+  Release is written only when the walk created or updated its component this
+  pass and its digest is not the live one. Installs follow `requires` in
+  parallel (no one-operation limit, no `sequence` or role order; the
+  `platform-pool` node holds what runs on the pool); a release move and a
+  catalog change still put one changed component at a time into the plan. A
+  component the walk holds says why ("waiting for platform-pool (Progressing)",
+  "blocked by X failed", "retrying at T"); one it cannot compare yet (its values
+  wait, an IRSA role before the OIDC provider's ARN) is not written and says so.
+  The walk owns the retries of platform components: there is no backoff pause,
+  failed-hook cleanup or automatic stuck-release recovery for them; a failed
+  component is nudged (`retried-at`) after 1 m, 2 m, ... up to
+  `--helm-backoff-max`, and is `Failed` with `HelmReleaseFailed` after
+  `--helm-max-failures`, until its spec changes or `cluster retry --component`
+  (which still recovers a stuck release). A pause the backoff set earlier is
+  lifted once. The retries are kept in the status (`walk_retries` of each
+  platform component). Inventory, status, events, removal, deletion and tenant
+  components are as with `off`. `shadow` plans the walk, writes nothing and logs
+  where it differs from the gate.
 
 #### Provider runtime
 
@@ -1926,6 +1947,7 @@ Accepted by every command.
 | Recover stuck releases | `--recover-stuck-releases` | `CV_RECOVER_STUCK_RELEASES` | `true` | Roll back or uninstall a stuck Helm release, at most 3 times per component version |
 | Helm backoff cap | `--helm-backoff-max` | `CV_HELM_BACKOFF_MAX` | `30m` | Longest pause between attempts at a failed release (at least 1 m) |
 | Helm failure limit | `--helm-max-failures` | `CV_HELM_MAX_FAILURES` | `5` | Counted failures in a row before a component is `Failed` |
+| Component walk | `--component-walk` | `CV_COMPONENT_WALK` | `off` | `shadow` plans the component walk next to the Helm gate and logs differences; `on` lets the walk decide which platform component is installed, updated or retried ([Helm operations](#helm-operations)) |
 | Recommendations | `--recommendations` | `CV_RECOMMENDATIONS` | `true` | Sample running clusters every 5 minutes. `false` records nothing. |
 | Reconcile workers | `--reconcile-workers` | `CV_RECONCILE_WORKERS` | `8` | Accounts, networks and clusters reconciled at once, per kind. One object is never reconciled twice at once. |
 | Scan workers | `--scan-workers` | `CV_SCAN_WORKERS` | `4` | Clusters each scanner (deprecated APIs, policy, recommendations) reads at once (at least 1). |

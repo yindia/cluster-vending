@@ -340,8 +340,34 @@ come first and the controller last.
    Failed read by one side only a state one. Until the `crossplane` engine is registered the node is
    Unknown ("no engine"), which is by design, not a disagreement.
 
-   Then the walk replaces the gate: `helm_gate.go` ordering, `platform_pool_gate.go`, the phase
-   inference and `sequence` go.
+   **4d** is the switch, in two steps, because the store inventory, component removal, deletion
+   and the cross-component Usages all hang off today's `PlatformSet` apply.
+
+   **4d-1, built: `--component-walk=on`, the walk decides, the apply writes.** Each pass builds
+   the walk's input as the shadow does and runs `walk.Run` before `PlatformSet` is applied,
+   through a recorder over the real engines (`walk_recorder.go`): `Status` is the engine's (a
+   helm component also judged by the reconciler's rollout), `Create`/`Update` of a helm
+   component only permit the apply to write its Releases this pass, of a cloud resources node
+   they do nothing (the apply writes the IAM, as today), the `Update` of a node read Failed (the
+   walk's retry) also goes to the engine for its retry nudge, and `Delete` is refused: no
+   component is in `Removed`. The `ReleaseGate` writes a Release when its component was
+   permitted and its digest is not the live one; `PlatformSet` orders by `requires` only
+   (`OrderByRequires`). Release moves and catalog changes stay upstream of the apply and keep
+   one changed component at a time. A component that is not comparable this pass is not
+   written and says why. The walk owns the retries of platform components: the backoff pause,
+   failed-hook cleanup and automatic stuck-release recovery are off for them, a pause the
+   backoff set before is lifted once, and `cluster retry --component` clears the walk's retry
+   and still recovers a stuck release. The retries are kept per node in the status
+   (`PlatformComponent.walk_retries`: node, key, attempts, counted failures, next retry, last
+   error; given up once counted reaches `--helm-max-failures`), repeated in the component's own
+   attempts and next-retry fields for the console and the requeue (`PlatformRetryAt`).
+   Inventory, status, events, describe, removal, deletion and tenant components are unchanged.
+
+   **4d-2 (next): the engines write.** The apply of platform components moves into the engines:
+   the inventory (`OwnerClusterComponents` records), the removal of dropped components (the
+   walk's `Removed`), the cross-component Usages and the component IAM go with it. Then the
+   gate's ordering (`helm_gate.go`), `platform_pool_gate.go`, the phase inference and
+   `sequence` go.
 5. **Add-ons as components**: the add-on engine, the definitions from `addons.yaml`, the `addons`
    bundle. The `eks.Addon` objects keep their names.
 6. **The platform pool as `manifests`**: the `apply` engine in `pkg/kube/apply`.

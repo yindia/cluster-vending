@@ -184,7 +184,11 @@ func (s *Reconciler) describe(ctx context.Context, row *model.Cluster, namespace
 		if object := objects[c.GetName()]; object != "" {
 			if d := s.releaseDetail(ctx, namespace, object); d != nil {
 				c.Chart, c.HelmState, c.LastError, c.Failures = d.Chart, d.HelmState, d.LastError, d.Failures
-				s.watchRelease(ctx, row, namespace, object, prev, c, d, at)
+				if s.walkOn() {
+					s.watchWalked(ctx, row, namespace, object, c, d, at)
+				} else {
+					s.watchRelease(ctx, row, namespace, object, prev, c, d, at)
+				}
 			}
 		}
 		if prev != nil && prev.GetPhase() == c.GetPhase() && prev.GetSince() != nil {

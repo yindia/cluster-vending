@@ -198,6 +198,13 @@ func (s *Reconciler) installPlatform(ctx context.Context, row *model.Cluster) (*
 			return nil, err
 		}
 	}
+	// Existing installs (platform_existing.go): a component the cluster
+	// already runs its own Helm release of is kept off, and nothing is
+	// installed before that is known.
+	if problem == "" {
+		existing := s.checkExisting(ctx, row, in, s.gateOf(ctx, row, in.Plan.Namespace))
+		in, problem = withoutKeptOff(in, existing.keptOff), existing.problem
+	}
 	if problem != "" {
 		p := unavailable(in.Entries, release, problem)
 		p.move, p.catalog = move, storedStatus(row).GetCatalogChange()

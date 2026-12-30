@@ -164,7 +164,14 @@ func (s *Reconciler) deletionSet(ctx context.Context, row *model.Cluster, p *pla
 	set := deletionSet{comps: map[string]contract.Component{}, defs: map[string]component.Definition{}, loose: loose,
 		provisioners: provisionersOf(all)}
 	prefix := crossplaneaws.ClusterPrefix(row.TenantID, row.ID, row.Name)
+	kept := keptOffComponents(row)
 	for _, name := range slices.Sorted(maps.Keys(live)) {
+		if _, off := kept[name]; off {
+			// The cluster's own install is never uninstalled: only IAM the
+			// platform recorded for it goes, as the stages remove it.
+			set.loose = looseIAMWith(set.loose, p, name)
+			continue
+		}
 		d, ok := catalog[name]
 		if !ok || !d.IsPlatform() || d.IsBundle() {
 			// Gone from the catalog (or no platform component any more):
@@ -361,7 +368,7 @@ func (set deletionSet) input(pool dag.State) (walk.Input, error) {
 
 // graph is the components' graph, with or without the Usages' edges.
 func (set deletionSet) graph(usages bool) (*dag.Graph, error) {
-	var defs []component.Definition
+	defs := make([]component.Definition, 0, len(set.defs))
 	for _, name := range slices.Sorted(maps.Keys(set.defs)) {
 		d := set.defs[name]
 		var requires []string

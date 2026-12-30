@@ -106,8 +106,13 @@ func (s *Reconciler) walkRemovals(ctx context.Context, row *model.Cluster, plan 
 		delete(candidates, name)
 		r.kept = append(r.kept, name+": "+why)
 	}
+	kept := keptOffComponents(row)
 	for _, name := range slices.Sorted(maps.Keys(found)) {
 		d, ok := defs[name]
+		if _, off := kept[name]; off {
+			keep(name, errKeptOff.Error())
+			continue
+		}
 		switch {
 		case guard.held[name]:
 			keep(name, "its change waits its turn in the catalog change")
@@ -286,7 +291,7 @@ func applyRemoval(in *walk.Input, set shadowSet, r *walkRemoval) {
 	if len(r.removed) == 0 {
 		return
 	}
-	graph, err := component.Graph(slices.Concat(set.defs, r.defs), component.Infrastructure()...)
+	graph, err := component.Graph(slices.Concat(set.defs, r.defs), set.external()...)
 	if err != nil {
 		*r = walkRemoval{removed: map[string]contract.Component{}, components: map[string]bool{}, kept: r.kept,
 			unsure: fmt.Errorf("the graph with the removed components: %w", err)}

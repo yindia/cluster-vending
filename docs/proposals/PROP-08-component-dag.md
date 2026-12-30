@@ -314,6 +314,32 @@ sees the pool Absent and removes the rest (Karpenter's chart, then its IAM), and
 follows. With no NodeProvisioner in the catalog at deletion time, the shipped name (`karpenter`)
 plays the role, so Karpenter never goes before the pools.
 
+### 4.8 Components the cluster already runs
+
+An imported cluster may already run a catalog component under the platform's
+own Helm release name and namespace, for example a Terraform install of
+Karpenter in `kube-system`. provider-helm finds a release by name, so the
+platform's Release would adopt that install and later uninstall it. Such a
+component is kept off for good. It is found before its first Release is
+written, by reading the cluster's Helm storage, and stored with the cluster
+(docs/architecture.md, takeover). The walk treats it as provided by the
+cluster:
+
+- It is not in `Desired` or `Removed`, and it is never handed to an engine. The
+  walk's removal keeps it, and the reverse walk of a deletion leaves it out. A
+  removal and a deletion only delete IAM the platform recorded for it, never a
+  Release.
+- It is an external node of the graph, so what requires it is still walked. Its
+  state is read from the existing release's latest revision: `deployed` is
+  Ready, `failed` Failed, any other status Progressing, no release Absent, and
+  an unreadable cluster Unknown. So what requires it waits until the cluster's
+  own install is deployed. With the walk off the Helm gate does not wait for it:
+  a requirement that is not in the plan orders nothing.
+- A kept-off NodeProvisioner takes the platform pool with it. The pool is not
+  applied, because its node class and NodePool rely on the platform's Karpenter
+  IAM and queue. `platform-pool` stays not Ready, with the reason, and what is
+  placed on it waits.
+
 ## 5. Migration
 
 Each phase is one change on `main` that keeps behaviour, with the existing tests green. Pure packages

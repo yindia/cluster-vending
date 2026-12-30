@@ -89,10 +89,12 @@ func hasOIDCProvider(records []model.ManagedResource) bool {
 
 // explainTakenOver adds, to the message of every failed component of a
 // taken-over cluster, what is special about such a cluster: it may
-// already run the component itself, which makes the platform's install
-// fail (a Helm release or objects of the same name exist). The platform
-// never deletes or adopts what the cluster came with; the provider's own
-// error stays in front.
+// already run the component itself under another release name, whose
+// objects of the same name make the platform's install fail. (A Helm
+// release of the component's own name is found before the platform writes
+// anything, and the component is kept off: platform_existing.go.) The
+// platform never deletes or adopts what the cluster came with; the
+// provider's own error stays in front.
 func explainTakenOver(row *model.Cluster, components []*cloudv1.PlatformComponent) {
 	if !row.Imported {
 		return

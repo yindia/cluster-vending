@@ -256,6 +256,10 @@ func (s *Reconciler) reconcileNodeGroups(ctx context.Context, row *model.Cluster
 	if s.deps.NodeGroupClients == nil || row.State == StateDeleting || noPlatform(row) {
 		return
 	}
+	if k, off := keptOffComponents(row)[s.nodeProvisioner(ctx, row)]; off {
+		s.karpenterKeptOff(ctx, row, k)
+		return
+	}
 	karpenter := cloudv1.ComponentPhase_COMPONENT_PHASE_UNSPECIFIED
 	if installed != nil {
 		provisioner := s.nodeProvisioner(ctx, row)
@@ -349,6 +353,12 @@ func (s *Reconciler) applyNodeGroups(ctx context.Context, row *model.Cluster, sp
 	for _, obj := range objects {
 		if installed != nil && installed.holdPool && obj.GetName() == crossplaneaws.PoolPlatform {
 			continue // its change waits its turn in the catalog change: what runs stays
+		}
+		if why := s.foreignNodeObject(ctx, c, row, obj); why != "" {
+			if _, seen := failed[obj.GetName()]; !seen {
+				failed[obj.GetName()] = why
+			}
+			continue
 		}
 		err := call(ctx, func(ctx context.Context) error {
 			return c.Apply(ctx, client.ApplyConfigurationFromUnstructured(obj), client.FieldOwner(kube.FieldOwner), client.ForceOwnership)

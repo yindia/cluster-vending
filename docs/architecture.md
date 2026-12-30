@@ -446,9 +446,48 @@ needs the release of the cluster's channel (stable when it names none) to offer 
 the cluster runs, unless it skips the platform components.
 
 A taken-over cluster gets the platform components like any other cluster,
-unless the takeover asked for `skip_platform_components`. The platform never
-deletes or adopts what a cluster came with: a component the cluster already
-runs fails with the provider's error, and is installed once that is removed.
+unless the takeover asked for `skip_platform_components`. Many clusters already
+run some of them: a Terraform or EKS Blueprints install of Karpenter or the AWS
+Load Balancer Controller has the same Helm release name, in the same namespace,
+as the platform's. provider-helm finds a Release's Helm release by its external
+name in its namespace, so a Release the platform wrote would upgrade that
+install to the platform's chart, and uninstall it with the component or the
+cluster. provider-helm has no setting against this (`takeOwnership` is about a
+release's resources, not about the release).
+
+The import plan cannot detect this: the platform has no access to the workload
+cluster before the takeover. The check runs at the takeover's first install,
+before any Release is written, and again whenever a component has no Release of
+the cluster yet, which catches a release installed after the takeover. It reads
+the cluster's Helm storage (Secrets with `owner=helm`, the driver provider-helm
+uses) for each Helm release of the cluster's platform components: main chart,
+CRD chart, companions. A release in the component's namespace with no Release
+object of this cluster naming it is the cluster's own. That component is kept
+off for good. The Helm gate, the walk, a removal and the cluster's deletion
+never install, upgrade or uninstall it. Only IAM the platform wrote for it
+before it was kept off is deleted.
+What requires it is installed against the cluster's own install. In the walk's
+graph it is an external node read from that release: `deployed` is Ready,
+`failed` Failed, `pending-*` Progressing, gone Absent. A release of that name
+only in another namespace is a warning. The takeover's check also lists the
+NodePools and EC2NodeClasses the cluster came with. Everything found is stored
+in the cluster's adoption (`existingInstalls`, next to `skipPlatformComponents`)
+and listed in `status.import` as `NotImported` lines, for example
+"karpenter: kept off, an existing Helm release karpenter in kube-system was not
+installed by the platform". It is also told once as a `ComponentKeptOff`
+event. While the workload cluster cannot be read, no new component is
+installed. If Karpenter is kept off, the platform pool is not applied and stays
+`PENDING` with the reason, and so do the components placed on it. Its
+EC2NodeClass names the platform's node role, and its NodePool relies on the
+platform's Karpenter: its controller role, which passes that node role, and its
+interruption queue. The cluster's own Karpenter cannot be relied on for either.
+On an imported cluster the platform never applies its pool over a NodePool or
+EC2NodeClass of the cluster's own with the same name. A deletion's node groups
+stage deletes only the platform's own Karpenter objects: those with
+`cloud.cluster-vending.io/managed-by: platform`, and NodeClaims of such a pool.
+So the platform never adopts or deletes a Helm release or Karpenter object it
+did not create. A component the cluster runs under another release name is not
+detected: both installs run side by side.
 
 ### Ordering rules
 
@@ -2267,6 +2306,7 @@ list is in `pkg/reconcile/events.go`):
 | Network, Cluster | `Provisioning`, `Updating`, `Running`, `Ready` | Normal | The state of the resources was reached. |
 | Network, Cluster | `Failed` | Warning | A resource failed or vanished, or the pass could not apply the change. |
 | Network, Cluster | `ImportDiscovered`, `ImportBlocked`, `TakenOver` | Normal, Warning, Normal | The import's plan, and the takeover. |
+| Cluster | `ComponentKeptOff` | Warning (Normal for the NodePools listed) | The cluster runs its own Helm release of a platform component, which is kept off; a release of a component's name in another namespace; the NodePools and EC2NodeClasses a taken-over cluster came with. |
 | Network, Cluster | `PlatformFrozen`, `PlatformUnfrozen`, `LetThrough` | Normal | The freeze holds the object, ended, or lets it through. |
 | Network, Cluster | `Repaired` | Normal | An object deleted in the management cluster was created again. |
 | Network, Cluster | `CodeChangeStarted`, `CodeChangeFinished`, `CodeChangeHalted` | Normal, Normal, Warning | A code change rolls out, is applied, or halts. |

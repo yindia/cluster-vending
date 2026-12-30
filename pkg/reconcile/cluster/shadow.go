@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"maps"
 	"time"
 
 	awseks "github.com/upbound/provider-aws/v2/apis/namespaced/eks/v1beta1"
@@ -101,17 +102,21 @@ func (s *Reconciler) walkInput(ctx context.Context, row *model.Cluster, in compo
 	if err != nil {
 		return walkInputs{}, err
 	}
-	set, err := comparableSet(in.Entries, plan, func() ([]component.Definition, error) {
+	// A kept-off component (platform_existing.go) is provided by the
+	// cluster: an external node observed from its existing release, so
+	// what requires it is walked.
+	kept := keptOffComponents(row)
+	set, err := comparableSetProvided(in.Entries, plan, func() ([]component.Definition, error) {
 		defs, err := s.deps.Platform.Definitions(ctx)
 		if err != nil {
 			return nil, fmt.Errorf("read the component catalog: %w", err)
 		}
 		return component.DefinitionsOf(defs), nil
-	})
+	}, kept)
 	if err != nil {
 		return walkInputs{}, err
 	}
-	graph, err := component.Graph(set.defs, component.Infrastructure()...)
+	graph, err := component.Graph(set.defs, set.external()...)
 	if err != nil {
 		return walkInputs{}, fmt.Errorf("component graph: %w", err)
 	}
@@ -119,6 +124,7 @@ func (s *Reconciler) walkInput(ctx context.Context, row *model.Cluster, in compo
 	if err != nil {
 		return walkInputs{}, err
 	}
+	maps.Copy(external, s.keptOffStates(ctx, row, kept))
 	target := contract.Target{TenantID: row.TenantID, ClusterID: row.ID, Prefix: in.Plan.ClusterPrefix, Namespace: in.Plan.Namespace}
 	return walkInputs{plan: plan, set: set, input: walk.Input{Graph: graph, Desired: set.desired, External: external,
 		Target: target, Now: now()}}, nil
@@ -209,8 +215,9 @@ func (s *Reconciler) platformPoolState(ctx context.Context, row *model.Cluster) 
 		return dag.Failed
 	case cloudv1.NodeGroupPhase_NODE_GROUP_PHASE_UNSPECIFIED:
 		return dag.Unknown
+	default:
+		return dag.Progressing
 	}
-	return dag.Progressing
 }
 
 // viewState is a managed resource's state as a graph node's; Unknown for

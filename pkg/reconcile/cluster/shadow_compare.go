@@ -23,6 +23,15 @@ type shadowSet struct {
 	defs    []component.Definition
 	// notComparable are "name: why", for the planned components left out.
 	notComparable []string
+	// provided are the external nodes of the components the cluster
+	// provides (kept off, platform_existing.go).
+	provided []dag.Node
+}
+
+// external are the graph's external nodes: the infrastructure and what the
+// cluster provides.
+func (set shadowSet) external() []dag.Node {
+	return slices.Concat(component.Infrastructure(), set.provided)
 }
 
 // comparableSet is the shadow's set over the pass's plan. A component
@@ -33,6 +42,14 @@ type shadowSet struct {
 // component.
 func comparableSet(entries []component.PlatformEntry, plan crossplaneaws.PlatformPlan,
 	catalog func() ([]component.Definition, error)) (shadowSet, error) {
+	return comparableSetProvided(entries, plan, catalog, nil)
+}
+
+// comparableSetProvided is comparableSet where a requirement on a
+// component the cluster provides (provided: kept off) is met by an
+// external node of its name.
+func comparableSetProvided(entries []component.PlatformEntry, plan crossplaneaws.PlatformPlan,
+	catalog func() ([]component.Definition, error), provided map[string]keptOff) (shadowSet, error) {
 	byName := map[string]component.Definition{}
 	for _, e := range entries {
 		byName[e.Name] = e.Definition
@@ -72,6 +89,9 @@ func comparableSet(entries []component.PlatformEntry, plan crossplaneaws.Platfor
 				if _, ok := set.desired[r]; ok || included[r] {
 					continue
 				}
+				if _, ok := provided[r]; ok {
+					continue
+				}
 				delete(set.desired, name)
 				delete(set.desired, component.CloudResourcesNode(name))
 				why[name] = requiresWhy(r, why, bundles)
@@ -90,6 +110,7 @@ func comparableSet(entries []component.PlatformEntry, plan crossplaneaws.Platfor
 	for _, name := range slices.Sorted(maps.Keys(why)) {
 		set.notComparable = append(set.notComparable, name+": "+why[name])
 	}
+	set.provided = keptOffNodes(provided)
 	return set, nil
 }
 

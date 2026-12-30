@@ -131,6 +131,7 @@ const (
 	ReasonPlatformComponentReady      = "PlatformComponentReady"
 	ReasonPlatformComponentFailed     = "PlatformComponentFailed"
 	ReasonPlatformComponentRemoved    = "PlatformComponentRemoved"
+	ReasonComponentKeptOff            = "ComponentKeptOff"
 	ReasonStuckReleaseRecovered       = "StuckReleaseRecovered"
 	ReasonRecoveryLimitReached        = "RecoveryLimitReached"
 	ReasonPlatformComponentsReady     = "PlatformComponentsReady"

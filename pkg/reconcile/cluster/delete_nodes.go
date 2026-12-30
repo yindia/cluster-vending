@@ -287,7 +287,7 @@ func (s *Reconciler) stepNodeGroups(ctx context.Context, row *model.Cluster) (te
 	if err != nil {
 		return teardownStep{}, err
 	}
-	step := planTeardown(nodeGroupStages, objs)
+	step := planTeardown(nodeGroupStages, platformNodeObjects(row, objs))
 	for _, o := range step.delete {
 		if err := td.Delete(ctx, o); err != nil {
 			return teardownStep{}, fmt.Errorf("delete %s: %w", o.Ref(), err)
@@ -310,4 +310,46 @@ func (s *Reconciler) nodeStageTimedOut(ctx context.Context, row *model.Cluster, 
 	reconcile.AddNote(ctx, reconcile.Warning(reconcile.ReasonTeardownTimedOut, msg))
 	s.logger().WarnContext(ctx, "node groups teardown timed out", "cluster_id", row.ID, "left", refs(left))
 	return true
+}
+
+// platformNodeObjects are the Karpenter objects stage 4 deletes. On a
+// cluster the platform created, all of them: it made the cluster, and
+// every node group in it (a tenant pool handed over included) goes with
+// it. On an imported one, only the platform's own (audit G7): a NodePool
+// or EC2NodeClass with the platform's LabelManagedBy, and a NodeClaim of
+// such a NodePool (karpenter.sh/nodepool), or of the platform pool when
+// no NodePool of the cluster's own has that name. What the cluster came
+// with is never deleted.
+func platformNodeObjects(row *model.Cluster, objs []reconcile.WorkloadObject) []reconcile.WorkloadObject {
+	if !row.Imported {
+		return objs
+	}
+	own := func(o reconcile.WorkloadObject) bool {
+		return o.Labels[crossplaneaws.LabelManagedBy] == crossplaneaws.ManagedByPlatform
+	}
+	pools := map[string]bool{crossplaneaws.PoolPlatform: true}
+	for _, o := range objs {
+		if o.Kind != reconcile.KindNodePool {
+			continue
+		}
+		if own(o) {
+			pools[o.Name] = true
+		} else if o.Name == crossplaneaws.PoolPlatform {
+			pools[o.Name] = false
+		}
+	}
+	var out []reconcile.WorkloadObject
+	for _, o := range objs {
+		switch o.Kind {
+		case reconcile.KindNodeClaim:
+			if pools[o.Labels[crossplaneaws.KarpenterNodePoolLabel]] {
+				out = append(out, o)
+			}
+		default:
+			if own(o) {
+				out = append(out, o)
+			}
+		}
+	}
+	return out
 }

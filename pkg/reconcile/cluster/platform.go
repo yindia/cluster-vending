@@ -231,23 +231,29 @@ func (s *Reconciler) installPlatform(ctx context.Context, row *model.Cluster) (*
 		ctx = withRetry(ctx, retryWith(row.Retry, r, now()))
 	}
 	plan = catalog.plan(plan)
-	// --component-walk=on (walk_on.go): the walk decides which component's
-	// Releases are written this pass, in the graph's order; the catalog
-	// change still lets one changed definition through at a time.
+	// --component-walk=on (walk_on.go): the walk installs, updates and
+	// removes the components through the engines, in the graph's order;
+	// the catalog change still lets one changed definition through at a
+	// time.
+	preserve := slices.ContainsFunc(skipped, func(c component.NotInstalled) bool { return c.Preserve })
 	var walking *walked
 	if s.walkOn() {
+		// The engines write the platform components; this apply writes the
+		// Usages between them and records what the engines wrote.
 		plan.OrderByRequires = true
-		walking = s.runWalk(ctx, row, in, plan, gate)
+		walking = s.runWalk(ctx, row, in, plan, gate, removalGuard{preserve: preserve, held: catalog.d.Hold, running: catalog.live})
 		plan.ReleaseGate = gate.walkDecide(walking)
+		plan.IAMGate = walking.iamDecide(s)
 	}
 	plan.ReleaseGate = catalog.releaseGate(gate, plan.ReleaseGate)
 	owner := reconcile.Owner{TenantID: row.TenantID, CloudAccountID: row.CloudAccountID, Kind: model.OwnerClusterComponents, ID: row.ID}
 	inventory := catalog.inventory(ctx, gate, in.Plan.ClusterPrefix, s.deps.Inventory(owner))
-	if slices.ContainsFunc(skipped, func(c component.NotInstalled) bool { return c.Preserve }) {
+	if preserve {
 		// A partial plan cannot prove deletion intent. Apply valid components but
 		// retain all previous inventory until the entire plan is renderable.
 		inventory = sequence.Keeping(inventory, func(sequence.Entry) bool { return true })
 	}
+	inventory = s.walkInventory(inventory, walking, plan)
 	gate.register(catalog.registered(plan), false)
 	res, err := s.deps.Sequence().Apply(ctx, crossplaneaws.PlatformSet(plan), inventory)
 	if err != nil {

@@ -158,6 +158,11 @@ type PlatformPlan struct {
 	// now (the digest differs from the live one, nothing else of the
 	// cluster is installing). Nil: every Release is applied.
 	ReleaseGate func(ctx context.Context, release *unstructured.Unstructured) sequence.Decision
+	// IAMGate, when set, is the Gate of every object of a component's IAM
+	// set (ComponentIAMSet, its Usages included): with the component walk
+	// writing the IAM (PROP-08 step 4d-2a) it tells this set's apply not
+	// to write what the walk writes. Nil: the IAM is applied as rendered.
+	IAMGate func(ctx context.Context, obj client.Object) sequence.Decision
 	// OrderByRequires: the component walk (PROP-08) orders the components,
 	// so a component waits for the components it requires only, never for
 	// a lower Sequence. The Usages that order the deletion are the same,
@@ -341,7 +346,13 @@ func PlatformSet(p PlatformPlan) sequence.Set {
 		}
 		var attachments []string
 		if c.IAM != nil {
-			set = append(set, ComponentIAMSet(*c.IAM)...)
+			iam := ComponentIAMSet(*c.IAM)
+			if p.IAMGate != nil {
+				for i := range iam {
+					iam[i].Gate = p.IAMGate
+				}
+			}
+			set = append(set, iam...)
 			attachments = c.IAM.attachmentNames()
 			for _, a := range attachments {
 				after = append(after, sequence.Ready(&awsiam.RolePolicyAttachment{

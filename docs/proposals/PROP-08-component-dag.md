@@ -363,11 +363,35 @@ come first and the controller last.
    attempts and next-retry fields for the console and the requeue (`PlatformRetryAt`).
    Inventory, status, events, describe, removal, deletion and tenant components are unchanged.
 
-   **4d-2 (next): the engines write.** The apply of platform components moves into the engines:
-   the inventory (`OwnerClusterComponents` records), the removal of dropped components (the
-   walk's `Removed`), the cross-component Usages and the component IAM go with it. Then the
-   gate's ordering (`helm_gate.go`), `platform_pool_gate.go`, the phase inference and
-   `sequence` go.
+   **4d-2a, built: the engines write.** With `--component-walk=on` the recorder hands `Create`,
+   `Update` and `Delete` to the real engines: the `crossplane-helm` engine writes a platform
+   component's Releases and the `crossplane` engine its IAM (policy, role, attachments, pod
+   identity associations, the IAM Usages), as `FromPlan`/`FromIAMPlan` render them, with the same
+   names, labels, annotations, specs and field owner as `PlatformSet`, so a cluster installed with
+   the walk off is adopted without a delete, a Helm upgrade or a spec change, and can go back to
+   off. The retry of a failed node is the engine's real `Update`; only a helm component whose
+   change waits its turn in the catalog change is not written (its retry is the engine's nudge).
+   `PlatformSet` is still applied, reduced: its `ReleaseGate` and `IAMGate` (`walk_on.go`) record
+   what the engines wrote (`Skip`) and write no Release or IAM of a walked node; it still writes
+   the cross-component Usages (attachment before release, requires, release before release) and,
+   as in 4d-1, the IAM of a component the walk cannot compare this pass or of a pass whose walk
+   could not run. The store inventory (`OwnerClusterComponents`) stays the source the status,
+   describe, takeover, deletion stages and the switch back to off read: the apply still records
+   every object, and a wrapper (`walkInventory`) keeps it from deleting what the walk owns (an
+   object of a walked node, of a component no longer planned, a Usage while an uninstall runs)
+   and forgets an object once it is gone. The walk's `Removed` (`walk_removed.go`) are the
+   platform components the cluster has (store records, Releases of a platform definition) that
+   the plan no longer has, read back from their live objects (`backend.FromReleases`,
+   `backend.FromRemovedIAM`) and deleted in reverse graph order, chart before cloud resources.
+   Nothing is removed when the plan is partial, nothing is walked, the catalog, the store or the
+   Releases cannot be read, the component's definition is gone from the catalog, its change waits
+   in the catalog change, or a staying component requires it; a component not comparable this
+   pass is still planned, so it is never removed.
+
+   **4d-2b and 4e (next).** The cross-component Usages become edges the engines write, the store
+   inventory is fed from the engines' label inventories and `PlatformSet` is no longer applied for
+   platform components; then the gate's ordering (`helm_gate.go`), `platform_pool_gate.go`, the
+   phase inference and `sequence` go, and `--component-walk` defaults to on.
 5. **Add-ons as components**: the add-on engine, the definitions from `addons.yaml`, the `addons`
    bundle. The `eks.Addon` objects keep their names.
 6. **The platform pool as `manifests`**: the `apply` engine in `pkg/kube/apply`.

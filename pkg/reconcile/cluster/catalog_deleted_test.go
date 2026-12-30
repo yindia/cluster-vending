@@ -15,6 +15,7 @@ import (
 	crossplaneaws "github.com/yindia/cluster-vending/pkg/crossplane/aws"
 	"github.com/yindia/cluster-vending/pkg/database/model"
 	cloudv1 "github.com/yindia/cluster-vending/pkg/gen/go/cloud/v1"
+	"github.com/yindia/cluster-vending/pkg/reconcile"
 )
 
 const iamGroup = "iam.aws.m.upbound.io/v1beta1"
@@ -60,9 +61,9 @@ func (w world) iamReady(t *testing.T, component string) {
 
 // irsaCatalogWorld is catalogClusterWorld with IRSA on the cluster and an
 // IRSA role on mesh, installed and fingerprinted.
-func irsaCatalogWorld(t *testing.T) (world, *catalogPlatform, *model.Cluster) {
+func irsaCatalogWorld(t *testing.T, opts ...func(*reconcile.Deps)) (world, *catalogPlatform, *model.Cluster) {
 	t.Helper()
-	w, src := platformWorld(t)
+	w, src := platformWorld(t, opts...)
 	src.defs[0].Spec.CloudResources = &cloudv1alpha1.ComponentCloudResources{IAMRole: &cloudv1alpha1.ComponentIAMRole{
 		Access:          cloudv1alpha1.ComponentIAMAccessIRSA,
 		ServiceAccounts: []cloudv1alpha1.ComponentServiceAccount{{Namespace: "mesh-system", Name: "mesh"}},
@@ -90,7 +91,7 @@ func irsaCatalogWorld(t *testing.T) (world, *catalogPlatform, *model.Cluster) {
 	row = w.pass(t, row)
 	w.deployed(t, "base")
 	row = w.pass(t, row)
-	for i := 0; i < 3 && w.release(t, "mesh") == nil; i++ { // role and policy, then their attachment
+	for i := 0; i < 6 && w.release(t, "mesh") == nil; i++ { // role and policy, then their attachment
 		w.iamReady(t, "mesh")
 		row = w.pass(t, row)
 	}

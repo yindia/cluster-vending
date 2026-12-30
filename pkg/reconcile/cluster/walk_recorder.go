@@ -2,7 +2,6 @@ package cluster
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sync"
 
@@ -10,36 +9,34 @@ import (
 	"github.com/yindia/cluster-vending/pkg/dag"
 )
 
-// errWalkDelete is what the recorder answers a Delete with: in PROP-08
-// step 4d-1 the walk is given no removed component, so it deletes
-// nothing; removal and deletion stay the apply's (inventory) and the
-// deletion stages'.
-var errWalkDelete = errors.New("the component walk deletes nothing yet (PROP-08 step 4d-1): removal stays with the apply")
-
 // walkRecorder stands between the walk and the real engines with
-// --component-walk=on, step 4d-1: the walk decides, the apply writes.
+// --component-walk=on (PROP-08 step 4d-2a: the engines write):
 //
 //   - Status is the real engine's; a helm component the engine reads
 //     Ready is also judged by the reconciler's rollout (its workloads).
-//   - Create and Update of a helm component permit the apply to write its
-//     Releases this pass, and write nothing themselves; of a crossplane
-//     (cloud resources) node they do nothing: the apply writes the
-//     component IAM every pass, as today.
-//   - Update of a node whose status this pass was Failed is the walk's
-//     retry: it also goes to the real engine's Retry (contract.Retrier),
-//     which only tells the provider to try again (helm's retried-at,
-//     managed's reconcile request) and never applies or prunes.
-//   - Delete is refused (errWalkDelete).
+//   - Create, Update and Delete are the real engine's: the engines write
+//     the platform components' Releases and IAM, and delete what the walk
+//     removes. A helm component the walk created or updated is recorded
+//     (permitted), so the platform apply records its Releases without
+//     writing them.
+//   - A helm component whose change waits its turn in the catalog change
+//     (held) is not written: Create and Update do nothing, and the retry
+//     of one read Failed is only the engine's nudge (contract.Retrier),
+//     which never applies or prunes. What runs stays, as with the walk
+//     off.
 type walkRecorder struct {
 	real *contract.Factory
 	// rollout judges a helm component the engine reads Ready; nil: the
 	// engine's reading stands.
 	rollout func(ctx context.Context, name string) (contract.Status, bool)
+	// held are the helm components whose change waits for the catalog
+	// change.
+	held map[string]bool
 
 	mu        sync.Mutex
 	failed    map[string]bool
 	permitted map[string]bool
-	deletes   int
+	deletes   []string
 }
 
 // factory is a factory whose every kind's backend is the recorder over
@@ -70,6 +67,13 @@ func (r *walkRecorder) permittedComponents() map[string]bool {
 		out[name] = true
 	}
 	return out
+}
+
+// deleted are the nodes the walk deleted this pass, in call order.
+func (r *walkRecorder) deleted() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.deletes...)
 }
 
 func (r *walkRecorder) observed(name string, state dag.State) {
@@ -103,6 +107,11 @@ type recordingBackend struct {
 	real contract.Backend
 }
 
+// heldHelm reports whether c is a helm component the catalog change holds.
+func (b *recordingBackend) heldHelm(c contract.Component) bool {
+	return b.kind == contract.KindHelm && b.r.held[c.Name]
+}
+
 // Status implements contract.Backend.
 func (b *recordingBackend) Status(ctx context.Context, t contract.Target, c contract.Component) (contract.Status, error) {
 	st, err := b.real.Status(ctx, t, c)
@@ -116,39 +125,48 @@ func (b *recordingBackend) Status(ctx context.Context, t contract.Target, c cont
 }
 
 // Create implements contract.Backend.
-func (b *recordingBackend) Create(_ context.Context, _ contract.Target, c contract.Component) error {
-	if b.kind == contract.KindHelm {
-		b.r.permit(c.Name)
+func (b *recordingBackend) Create(ctx context.Context, t contract.Target, c contract.Component) error {
+	if b.heldHelm(c) {
+		return nil
 	}
-	return nil
-}
-
-// Update implements contract.Backend.
-func (b *recordingBackend) Update(ctx context.Context, t contract.Target, c contract.Component) error {
-	var err error
-	if b.r.wasFailed(c.Name) {
-		// Only the engine's retry nudge: the apply writes the spec and
-		// records it, and nothing may be written or pruned around it.
-		retrier, ok := b.real.(contract.Retrier)
-		if !ok {
-			return fmt.Errorf("retry %s: its %s engine cannot retry without writing", c.Name, b.kind)
-		}
-		if err = retrier.Retry(ctx, t, c); err != nil {
-			err = fmt.Errorf("retry %s: %w", c.Name, err)
-		}
-	}
+	err := b.real.Create(ctx, t, c)
 	if b.kind == contract.KindHelm {
 		b.r.permit(c.Name)
 	}
 	return err
 }
 
-// Delete implements contract.Backend: refused.
-func (b *recordingBackend) Delete(context.Context, contract.Target, contract.Component) error {
+// Update implements contract.Backend. The Update of a node read Failed
+// is the walk's retry: the engine's Update tries it again (helm's
+// retried-at nudge, managed's reconcile request) along with writing.
+func (b *recordingBackend) Update(ctx context.Context, t contract.Target, c contract.Component) error {
+	if b.heldHelm(c) {
+		if !b.r.wasFailed(c.Name) {
+			return nil
+		}
+		retrier, ok := b.real.(contract.Retrier)
+		if !ok {
+			return fmt.Errorf("retry %s: its %s engine cannot retry without writing", c.Name, b.kind)
+		}
+		if err := retrier.Retry(ctx, t, c); err != nil {
+			return fmt.Errorf("retry %s: %w", c.Name, err)
+		}
+		return nil
+	}
+	err := b.real.Update(ctx, t, c)
+	if b.kind == contract.KindHelm {
+		b.r.permit(c.Name)
+	}
+	return err
+}
+
+// Delete implements contract.Backend: the walk deletes only what it was
+// given as removed.
+func (b *recordingBackend) Delete(ctx context.Context, t contract.Target, c contract.Component) error {
 	b.r.mu.Lock()
-	b.r.deletes++
+	b.r.deletes = append(b.r.deletes, c.Name)
 	b.r.mu.Unlock()
-	return errWalkDelete
+	return b.real.Delete(ctx, t, c)
 }
 
 var _ contract.Backend = (*recordingBackend)(nil)

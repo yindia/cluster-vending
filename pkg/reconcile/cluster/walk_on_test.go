@@ -336,66 +336,6 @@ func TestWalkOnPersonsRetryRecoversAStuckRelease(t *testing.T) {
 	}
 }
 
-// deleteCounter is the real helm engine with its Deletes counted.
-type deleteCounter struct {
-	contract.Backend
-	deletes *atomic.Int64
-}
-
-func (d deleteCounter) Delete(ctx context.Context, t contract.Target, c contract.Component) error {
-	d.deletes.Add(1)
-	return d.Backend.Delete(ctx, t, c)
-}
-
-// A component taken out of the release is uninstalled by the apply, as
-// today; no engine Delete is ever called by the walk.
-func TestWalkOnNeverDeletes(t *testing.T) {
-	deletes := &atomic.Int64{}
-	w, src := platformWorld(t, func(d *reconcile.Deps) {
-		d.ComponentWalk = config.ComponentWalkOn
-		helm, err := crossplanebackend.New(contract.Deps{Management: d.Kube})
-		if err != nil {
-			t.Fatal(err)
-		}
-		d.Components = crossplaneFactory(t, d.Kube, stateBackend{state: contract.Status{State: dag.Ready}})
-		wrapped := deleteCounter{Backend: helm, deletes: deletes}
-		r := contract.NewRegistry()
-		for _, kind := range contract.Kinds() {
-			b, err := d.Components.For(kind)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if kind == contract.KindHelm {
-				b = wrapped
-			}
-			if err := r.Register(kind, contract.DefaultEngines[kind], func(contract.Deps) (contract.Backend, error) { return b, nil }); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if d.Components, err = contract.NewFactory(r, nil, contract.Deps{}); err != nil {
-			t.Fatal(err)
-		}
-	})
-	w.helmConfig(t)
-	row := w.pass(t, w.cluster(t))
-	w.deployed(t, "base")
-	row = w.pass(t, row)
-	w.deployed(t, "mesh")
-	row = w.pass(t, row)
-
-	k := &src.release.Spec.Content.Kubernetes[0]
-	k.Components = k.Components[:1] // mesh leaves the release
-	row = w.pass(t, row)
-	w.pass(t, row)
-
-	if mesh := w.release(t, "mesh"); mesh != nil && mesh.GetDeletionTimestamp().IsZero() {
-		t.Error("mesh, out of the release, was not uninstalled by the apply")
-	}
-	if n := deletes.Load(); n != 0 {
-		t.Errorf("the walk called Delete %d times", n)
-	}
-}
-
 // Tenant components keep the Helm gate with the walk on: one waits for
 // every platform component, then installs.
 func TestWalkOnTenantComponentsUnchanged(t *testing.T) {
@@ -421,9 +361,10 @@ func TestWalkOnTenantComponentsUnchanged(t *testing.T) {
 // fixedBackend reads one state; updates counts its Update calls and
 // retries its Retry calls (nil: not counted).
 type fixedBackend struct {
-	state   dag.State
-	updates *atomic.Int64
-	retries *atomic.Int64
+	state            dag.State
+	updates          *atomic.Int64
+	retries          *atomic.Int64
+	creates, deletes *atomic.Int64
 }
 
 func (b fixedBackend) Retry(context.Context, contract.Target, contract.Component) error {
@@ -436,12 +377,22 @@ func (b fixedBackend) Retry(context.Context, contract.Target, contract.Component
 func (b fixedBackend) Status(context.Context, contract.Target, contract.Component) (contract.Status, error) {
 	return contract.Status{State: b.state}, nil
 }
-func (fixedBackend) Create(context.Context, contract.Target, contract.Component) error { return nil }
+func (b fixedBackend) Create(context.Context, contract.Target, contract.Component) error {
+	if b.creates != nil {
+		b.creates.Add(1)
+	}
+	return nil
+}
 func (b fixedBackend) Update(context.Context, contract.Target, contract.Component) error {
 	b.updates.Add(1)
 	return nil
 }
-func (fixedBackend) Delete(context.Context, contract.Target, contract.Component) error { return nil }
+func (b fixedBackend) Delete(context.Context, contract.Target, contract.Component) error {
+	if b.deletes != nil {
+		b.deletes.Add(1)
+	}
+	return nil
+}
 
 func fixedFactory(t *testing.T, b contract.Backend) *contract.Factory {
 	t.Helper()
@@ -458,25 +409,30 @@ func fixedFactory(t *testing.T, b contract.Backend) *contract.Factory {
 	return f
 }
 
-// The recorder writes nothing itself: Create and Update permit a helm
-// component, a crossplane one is left to the apply, only the retry of a
-// node read Failed reaches the real engine, as its Retry (never its
-// Update: that would write), and Delete is refused.
+// The recorder hands Create, Update and Delete to the real engines
+// (PROP-08 step 4d-2a) and records the helm components the walk wrote; a
+// helm component the catalog change holds is not written: its Update does
+// nothing, and the retry of one read Failed is only the engine's nudge.
 func TestWalkRecorder(t *testing.T) {
 	ctx := t.Context()
 	for _, tc := range []struct {
-		state   dag.State
-		kind    contract.Kind
-		retries int64
-		permit  bool
+		state            dag.State
+		kind             contract.Kind
+		held             bool
+		updates, retries int64
+		permit           bool
 	}{
-		{dag.OutOfDate, contract.KindHelm, 0, true},
-		{dag.Failed, contract.KindHelm, 1, true},
-		{dag.OutOfDate, contract.KindCrossplane, 0, false},
-		{dag.Failed, contract.KindCrossplane, 1, false},
+		{dag.OutOfDate, contract.KindHelm, false, 1, 0, true},
+		{dag.Failed, contract.KindHelm, false, 1, 0, true},
+		{dag.OutOfDate, contract.KindCrossplane, false, 1, 0, false},
+		{dag.Failed, contract.KindCrossplane, false, 1, 0, false},
+		{dag.OutOfDate, contract.KindHelm, true, 0, 0, false},
+		{dag.Failed, contract.KindHelm, true, 0, 1, false},
+		{dag.OutOfDate, contract.KindCrossplane, true, 1, 0, false},
 	} {
-		updates, retries := &atomic.Int64{}, &atomic.Int64{}
-		rec := &walkRecorder{real: fixedFactory(t, fixedBackend{state: tc.state, updates: updates, retries: retries})}
+		updates, retries, deletes := &atomic.Int64{}, &atomic.Int64{}, &atomic.Int64{}
+		rec := &walkRecorder{real: fixedFactory(t, fixedBackend{state: tc.state, updates: updates, retries: retries, deletes: deletes}),
+			held: map[string]bool{"x": tc.held}}
 		f, err := rec.factory()
 		if err != nil {
 			t.Fatal(err)
@@ -489,19 +445,26 @@ func TestWalkRecorder(t *testing.T) {
 		if err := b.Update(ctx, contract.Target{}, c); err != nil {
 			t.Fatal(err)
 		}
-		if updates.Load() != 0 || retries.Load() != tc.retries || rec.permittedComponents()["x"] != tc.permit {
-			t.Errorf("%s %s: real updates %d, retries %d, permitted %v; want 0, %d, %v", tc.kind, tc.state, updates.Load(),
-				retries.Load(), rec.permittedComponents()["x"], tc.retries, tc.permit)
+		if updates.Load() != tc.updates || retries.Load() != tc.retries || rec.permittedComponents()["x"] != tc.permit {
+			t.Errorf("%s %s held %v: real updates %d, retries %d, permitted %v; want %d, %d, %v", tc.kind, tc.state, tc.held,
+				updates.Load(), retries.Load(), rec.permittedComponents()["x"], tc.updates, tc.retries, tc.permit)
 		}
-		if err := b.Delete(ctx, contract.Target{}, c); err == nil {
-			t.Errorf("%s: Delete not refused", tc.kind)
+		if err := b.Delete(ctx, contract.Target{}, c); err != nil || deletes.Load() != 1 || len(rec.deleted()) != 1 {
+			t.Errorf("%s: Delete = %v, real deletes %d, recorded %v", tc.kind, err, deletes.Load(), rec.deleted())
 		}
 	}
-	rec := &walkRecorder{real: fixedFactory(t, fixedBackend{state: dag.Absent, updates: &atomic.Int64{}})}
+	creates := &atomic.Int64{}
+	rec := &walkRecorder{real: fixedFactory(t, fixedBackend{state: dag.Absent, updates: &atomic.Int64{}, creates: creates}),
+		held: map[string]bool{"held": true}}
 	f, _ := rec.factory()
 	b, _ := f.For(contract.KindHelm)
-	if err := b.Create(ctx, contract.Target{}, contract.Component{Name: "y", Kind: contract.KindHelm}); err != nil || !rec.permittedComponents()["y"] {
-		t.Errorf("Create of a helm component: %v, permitted %v", err, rec.permittedComponents()["y"])
+	if err := b.Create(ctx, contract.Target{}, contract.Component{Name: "y", Kind: contract.KindHelm}); err != nil ||
+		!rec.permittedComponents()["y"] || creates.Load() != 1 {
+		t.Errorf("Create of a helm component: %v, permitted %v, real creates %d", err, rec.permittedComponents()["y"], creates.Load())
+	}
+	if err := b.Create(ctx, contract.Target{}, contract.Component{Name: "held", Kind: contract.KindHelm}); err != nil ||
+		rec.permittedComponents()["held"] || creates.Load() != 1 {
+		t.Errorf("Create of a held helm component: %v, permitted %v, real creates %d", err, rec.permittedComponents()["held"], creates.Load())
 	}
 }
 
@@ -637,12 +600,13 @@ func TestWalkedReasons(t *testing.T) {
 	}
 }
 
-// A retry through an engine that is no contract.Retrier is refused: the
-// recorder never falls back to Update, which would write and prune.
+// The retry of a held helm component through an engine that is no
+// contract.Retrier is refused: the recorder never falls back to Update,
+// which would write the change the catalog change holds.
 func TestWalkRecorderRefusesARetryThatWrites(t *testing.T) {
 	updates := &atomic.Int64{}
 	plain := struct{ contract.Backend }{fixedBackend{state: dag.Failed, updates: updates}}
-	rec := &walkRecorder{real: fixedFactory(t, plain)}
+	rec := &walkRecorder{real: fixedFactory(t, plain), held: map[string]bool{"x": true}}
 	f, err := rec.factory()
 	if err != nil {
 		t.Fatal(err)

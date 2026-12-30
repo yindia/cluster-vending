@@ -104,6 +104,13 @@ var iamKinds = sync.OnceValues(func() ([]schema.GroupVersionKind, error) {
 	}), nil
 })
 
+// IAMKinds are the kinds a component's IAM can be (in either access
+// mode), sorted: what its cloud resources node owns.
+func IAMKinds() ([]schema.GroupVersionKind, error) {
+	kinds, err := iamKinds()
+	return slices.Clone(kinds), err
+}
+
 func gvkOf(obj client.Object) (schema.GroupVersionKind, error) {
 	s, err := iamScheme()
 	if err != nil {

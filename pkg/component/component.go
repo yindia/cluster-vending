@@ -66,6 +66,10 @@ type Definition struct {
 	InstallTimeout time.Duration
 	// Requires are components that must be enabled first.
 	Requires []string
+	// RequiresInfrastructure are the infrastructure nodes (graph.go) its
+	// spec.requires names, apart from Requires: only the component graph
+	// orders against them.
+	RequiresInfrastructure []string
 	// Role is the part of the platform the definition plays (roles.go);
 	// RoleNone for an ordinary component. Read it through RoleOf, which
 	// also knows definitions stored before the field.

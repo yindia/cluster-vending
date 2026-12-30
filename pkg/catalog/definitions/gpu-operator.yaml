@@ -8,6 +8,9 @@ spec:
   provider: aws
   description: NVIDIA GPU Operator, which runs the device plugin, GPU Feature Discovery, DCGM exporter, MIG manager and Node Feature Discovery on GPU nodes that use the EKS-optimized AL2023 NVIDIA AMI (the AMI already provides the driver and container toolkit).
   namespace: gpu-operator
+  # On the platform pool (platformValues below): after the pool, an
+  # infrastructure node of the component graph (PROP-08 4.1).
+  requires: [platform-pool]
   install:
     # Helm waits this long for each chart to roll out (docs/architecture.md#helm-operations).
     timeout: 15m
@@ -21,7 +24,9 @@ spec:
       # operands (DaemonSets) keep the chart's GPU tolerations.
       # Phase 2: Karpenter's platform pool (docs/architecture.md#node-layout,
       # "Install order"): its labels, and a toleration of its taint. They have
-      # no value until Karpenter is Ready and the pool is, so this installs after.
+      # no value until Karpenter is Ready and the pool is; the requires edge
+      # on platform-pool orders it after the pool, which the cluster's
+      # pipeline reports Ready only once Karpenter is.
       nodeSelector: ${platform.nodeSelector}
       tolerations: ${platform.tolerations}
     # Node Feature Discovery's own Deployments (the master, which also runs

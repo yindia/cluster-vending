@@ -73,7 +73,7 @@ func newControllerCmd(g *globals) *cobra.Command {
 				MetricsAddr: cfg.MetricsAddr, ProbeAddr: cfg.ProbeAddr,
 				LeaderElect: cfg.LeaderElect, LeaseNamespace: cfg.LeaseNamespace, ServiceAccount: cfg.ServiceAccount,
 				AWS: cfg.AWS, AWSAccess: cfg.AWSAccess, Logger: g.logger, InstallProviders: cfg.InstallProviders, InstallCatalog: cfg.InstallCatalog,
-				RecoverStuckReleases: cfg.RecoverStuckReleases, HelmBackoffMax: cfg.HelmBackoffMax, HelmMaxFailures: cfg.HelmMaxFailures, Recommendations: cfg.Recommendations,
+				RecoverStuckReleases: cfg.RecoverStuckReleases, HelmBackoffMax: cfg.HelmBackoffMax, HelmMaxFailures: cfg.HelmMaxFailures, ComponentWalk: cfg.ComponentWalk, Recommendations: cfg.Recommendations,
 				NodeGroups:  cfg.NodeGroups,
 				Providers:   providers,
 				ScanWorkers: cfg.ScanWorkers, KubeQPS: cfg.KubeQPS, KubeBurst: cfg.KubeBurst,

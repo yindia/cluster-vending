@@ -11,6 +11,7 @@ import (
 
 	cloudv1alpha1 "github.com/yindia/cluster-vending/api/v1alpha1"
 	"github.com/yindia/cluster-vending/pkg/catalog"
+	"github.com/yindia/cluster-vending/pkg/component"
 	platform "github.com/yindia/cluster-vending/pkg/reconcile"
 	"github.com/yindia/cluster-vending/pkg/release"
 )
@@ -27,11 +28,13 @@ func releasePins(name string, content cloudv1alpha1.ReleaseContent) release.Rele
 }
 
 // CatalogEntries are the catalog's definitions as the release checks take
-// them.
+// them: their requirements without the infrastructure nodes
+// (component.SplitRequires), which pkg/release does not know.
 func CatalogEntries(defs []cloudv1alpha1.ComponentDefinition) []release.Definition {
 	out := make([]release.Definition, 0, len(defs))
 	for _, d := range defs {
-		out = append(out, release.Definition{Name: d.Name, Requires: d.Spec.Requires,
+		requires, _ := component.SplitRequires(d.Spec.Requires)
+		out = append(out, release.Definition{Name: d.Name, Requires: requires,
 			VersionGroup: d.Spec.VersionGroup, OneMinorAtATime: d.Spec.UpgradeOneMinorAtATime, Includes: d.Spec.Includes})
 	}
 	return out

@@ -61,6 +61,8 @@ const (
 	EnvHelmBackoffMax        = "CV_HELM_BACKOFF_MAX"
 	FlagHelmMaxFailures      = "helm-max-failures"
 	EnvHelmMaxFailures       = "CV_HELM_MAX_FAILURES"
+	FlagComponentWalk        = "component-walk"
+	EnvComponentWalk         = "CV_COMPONENT_WALK"
 	FlagRecommendations      = "recommendations"
 	EnvRecommendations       = "CV_RECOMMENDATIONS"
 

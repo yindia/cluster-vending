@@ -10,6 +10,9 @@ spec:
   # Installed with every cluster by the platform; not a tenant's to enable.
   management: Platform
   namespace: kube-system
+  # On the platform pool (platformValues below): after the pool, an
+  # infrastructure node of the component graph (PROP-08 4.1).
+  requires: [platform-pool]
   install:
     helm:
       repository: https://aws.github.io/eks-charts
@@ -366,7 +369,9 @@ spec:
 
     # Phase 2: Karpenter's platform pool (docs/architecture.md#node-layout,
     # "Install order"): its labels, and a toleration of its taint. They have
-    # no value until Karpenter is Ready and the pool is, so this installs after.
+    # no value until Karpenter is Ready and the pool is; the requires edge
+    # on platform-pool orders it after the pool, which the cluster's
+    # pipeline reports Ready only once Karpenter is.
     nodeSelector: ${platform.nodeSelector}
     tolerations: ${platform.tolerations}
 

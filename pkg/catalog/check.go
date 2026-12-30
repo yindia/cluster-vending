@@ -42,6 +42,7 @@ func Check(set Set, opts Options) []Problem {
 	problems = append(problems, checkDefinitions(defs)...)
 	problems = append(problems, checkSequences(defs)...)
 	problems = append(problems, checkPhases(defs)...)
+	problems = append(problems, checkInfrastructure(defs, pinnedOnPool(set, defs))...)
 	problems = append(problems, checkReleases(set, defs, opts)...)
 	problems = append(problems, checkChannels(set)...)
 	if opts.SystemGroup != nil {
@@ -253,11 +254,14 @@ func pinnedNames(raw []cloudv1alpha1.ComponentDefinition, defs []component.Defin
 	return slices.Compact(names)
 }
 
-// catalogEntries are the definitions as the release checks take them.
+// catalogEntries are the definitions as the release checks take them:
+// their requirements without the infrastructure nodes, which pkg/release
+// does not know.
 func catalogEntries(defs []cloudv1alpha1.ComponentDefinition) []release.Definition {
 	out := make([]release.Definition, 0, len(defs))
 	for _, d := range defs {
-		out = append(out, release.Definition{Name: d.Name, Requires: d.Spec.Requires,
+		requires, _ := component.SplitRequires(d.Spec.Requires)
+		out = append(out, release.Definition{Name: d.Name, Requires: requires,
 			VersionGroup: d.Spec.VersionGroup, OneMinorAtATime: d.Spec.UpgradeOneMinorAtATime, Includes: d.Spec.Includes})
 	}
 	return out

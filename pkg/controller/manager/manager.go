@@ -86,6 +86,9 @@ type Options struct {
 	// defaults of pkg/helmrel.
 	HelmBackoffMax  time.Duration
 	HelmMaxFailures int
+	// ComponentWalk is how the component walk runs next to the Helm gate
+	// (--component-walk); "" is off.
+	ComponentWalk config.ComponentWalk
 	// Recommendations samples running clusters for resource
 	// recommendations.
 	Recommendations bool
@@ -266,6 +269,9 @@ func Run(ctx context.Context, o Options) error {
 
 		NodeGroups: o.NodeGroups,
 	}, lookups)
+	if err := withComponentWalk(&reconciling, o.ComponentWalk, mgr.GetClient(), logger); err != nil {
+		return err
+	}
 	checkCredentialsSecret(ctx, reconciling, logger)
 	// What happens to accounts, networks, clusters and releases is also a
 	// Kubernetes event of the object (docs/architecture.md#events-and-conditions).

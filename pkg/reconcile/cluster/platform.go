@@ -257,6 +257,8 @@ func (s *Reconciler) installPlatform(ctx context.Context, row *model.Cluster) (*
 		}
 	}
 	catalog.report(components)
+	// --component-walk=shadow: the walk's plan of this pass, logged only.
+	s.shadowWalk(ctx, shadowPass{row: row, in: in, plan: plan, components: components, gate: gate})
 	p := &platform{release: release, components: components, move: move, catalog: catalog.status(), holdPool: catalog.holdPool()}
 	s.describe(ctx, row, in.Plan.Namespace, p, objects)
 	explainTakenOver(row, p.components)

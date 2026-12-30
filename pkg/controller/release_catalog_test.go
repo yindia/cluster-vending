@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -9,6 +10,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cloudv1alpha1 "github.com/yindia/cluster-vending/api/v1alpha1"
+	"github.com/yindia/cluster-vending/pkg/component"
 	crossplaneaws "github.com/yindia/cluster-vending/pkg/crossplane/aws"
 )
 
@@ -129,5 +131,19 @@ func TestChannelLeavesAnInvalidRelease(t *testing.T) {
 	if ch.Status.Release != next.Name {
 		cond := meta.FindStatusCondition(ch.Status.Conditions, cloudv1alpha1.ChannelConditionOffering)
 		t.Fatalf("alpha offers %q with %+v, want %s", ch.Status.Release, cond, next.Name)
+	}
+}
+
+// The release checks see components only: an infrastructure node in
+// spec.requires (component.Infrastructure) is no catalog entry they could
+// find.
+func TestCatalogEntriesLeaveOutInfrastructure(t *testing.T) {
+	defs := []cloudv1alpha1.ComponentDefinition{{ObjectMeta: metav1.ObjectMeta{Name: "istiod"},
+		Spec: cloudv1alpha1.ComponentDefinitionSpec{Requires: []string{component.SystemNodes, "karpenter", component.PlatformPool}}}}
+
+	got := CatalogEntries(defs)
+
+	if len(got) != 1 || !slices.Equal(got[0].Requires, []string{"karpenter"}) {
+		t.Errorf("entries = %+v", got)
 	}
 }

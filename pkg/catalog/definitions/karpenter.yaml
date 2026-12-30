@@ -16,6 +16,10 @@ spec:
   # disabled; the user node groups are applied once it is Ready.
   role: NodeProvisioner
   namespace: kube-system
+  # In the component graph (PROP-08 4.1) it runs on the system node group
+  # (system-nodes, an infrastructure node). It never requires platform-pool,
+  # whose nodes it launches; the pool is Ready only once it is.
+  requires: [system-nodes]
   install:
     helm:
       repository: oci://public.ecr.aws/karpenter

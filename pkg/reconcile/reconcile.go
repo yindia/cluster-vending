@@ -18,6 +18,7 @@ import (
 
 	cloudv1alpha1 "github.com/yindia/cluster-vending/api/v1alpha1"
 	awscloud "github.com/yindia/cluster-vending/pkg/cloud/aws"
+	"github.com/yindia/cluster-vending/pkg/component/backend"
 	"github.com/yindia/cluster-vending/pkg/config"
 	crossplaneaws "github.com/yindia/cluster-vending/pkg/crossplane/aws"
 	"github.com/yindia/cluster-vending/pkg/results"
@@ -145,6 +146,14 @@ type Deps struct {
 	// helmrel.DefaultMaxFailures.
 	HelmBackoffMax  time.Duration
 	HelmMaxFailures int
+	// ComponentWalk is how the component walk (PROP-08) runs next to the
+	// Helm gate (--component-walk); "" is off. In shadow, every cluster
+	// pass plans the walk over Components after installing its platform
+	// components, writes nothing and logs where the two disagree.
+	ComponentWalk config.ComponentWalk
+	// Components are the component engines the walk reads through; nil
+	// when ComponentWalk is off (nothing is walked).
+	Components *backend.Factory
 	// Teardowns reaches workload clusters to delete, first in a cluster's
 	// deletion, what their controllers made in the cloud (load
 	// balancers, Karpenter's nodes). Nil: no teardown.

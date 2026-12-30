@@ -80,7 +80,10 @@ func mkChannel(name string, mutate func(*cloudv1alpha1.ReleaseChannel)) cloudv1a
 func goodSet() catalog.Set {
 	return catalog.Set{
 		Definitions: []cloudv1alpha1.ComponentDefinition{
-			mkDef("karpenter", func(d *cloudv1alpha1.ComponentDefinition) { d.Spec.Role = cloudv1alpha1.ComponentRoleNodeProvisioner }),
+			mkDef("karpenter", func(d *cloudv1alpha1.ComponentDefinition) {
+				d.Spec.Role = cloudv1alpha1.ComponentRoleNodeProvisioner
+				d.Spec.Requires = []string{"system-nodes"}
+			}),
 			mkDef("mesh", func(d *cloudv1alpha1.ComponentDefinition) {
 				d.Spec.Requires = []string{"karpenter"}
 				d.Spec.Install.Helm.Companions = []cloudv1alpha1.HelmCompanion{{Name: "mesh-cni",
@@ -88,6 +91,7 @@ func goodSet() catalog.Set {
 			}),
 			mkDef("tool", func(d *cloudv1alpha1.ComponentDefinition) {
 				d.Spec.Management = cloudv1alpha1.ComponentManagementTenant
+				d.Spec.Requires = []string{"system-nodes"}
 			}),
 		},
 		Releases: []cloudv1alpha1.Release{mkRelease("2026-11-a", 1, nil)},
@@ -166,6 +170,27 @@ func TestCheckRules(t *testing.T) {
 				}
 			})
 		}, []string{"ComponentDefinition/mesh: runs on the system group (phase 1) but requires pooled, which runs on the platform pool (phase 2)"}},
+		// The infrastructure edges (component.Infrastructure): every install
+		// after the system nodes, one on the pool after the pool and the
+		// NodeProvisioner, which itself is never after the pool.
+		{"a component on the pool after the pool", func(s *catalog.Set) {
+			withValues(&s.Definitions[1], `{"nodeSelector":"${platform.nodeSelector}","tolerations":"${platform.tolerations}"}`)
+			s.Definitions[1].Spec.Requires = []string{"karpenter", "platform-pool"}
+		}, nil},
+		{"a definition named like an infrastructure node", func(s *catalog.Set) {
+			s.Definitions = append(s.Definitions, mkDef("system-nodes", nil))
+		}, []string{"ComponentDefinition/system-nodes: system-nodes is the name of an infrastructure node"}},
+		{"an install not after the system nodes", func(s *catalog.Set) { s.Definitions[2].Spec.Requires = nil },
+			[]string{"ComponentDefinition/tool: spec.requires does not reach system-nodes"}},
+		{"a component on the pool without the pool", func(s *catalog.Set) {
+			withValues(&s.Definitions[1], `{"nodeSelector":"${platform.nodeSelector}","tolerations":"${platform.tolerations}"}`)
+		}, []string{"ComponentDefinition/mesh: it runs on the platform pool (${platform.*} in its values): spec.requires must reach platform-pool"}},
+		{"a pin that puts a component on the pool", func(s *catalog.Set) {
+			pin := &s.Releases[0].Spec.Content.Kubernetes[0].Components[3]
+			pin.Values = &runtime.RawExtension{Raw: []byte(`{"nodeSelector":"${platform.nodeSelector}"}`)}
+		}, []string{"ComponentDefinition/tool: it runs on the platform pool (${platform.*} in its values): spec.requires must reach platform-pool"}},
+		{"karpenter after the pool", func(s *catalog.Set) { s.Definitions[0].Spec.Requires = []string{"system-nodes", "platform-pool"} },
+			[]string{"ComponentDefinition/karpenter: the NodeProvisioner must not require platform-pool"}},
 		{"karpenter disabled", func(s *catalog.Set) { s.Definitions[0].Spec.Disabled = true },
 			[]string{"ComponentDefinition/karpenter: the NodeProvisioner cannot be disabled"}},
 		{"a release without a serial", func(s *catalog.Set) { s.Releases[0].Spec.Serial = nil }, []string{"Release/2026-11-a: spec.serial is not set"}},

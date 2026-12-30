@@ -15,6 +15,7 @@ import (
 var shippedContent = map[int64]string{
 	1: "5a46c40f7727f146",
 	2: "60d50e558ac8f4ea", // sub-tenants, spec.naas and Capsule removed
+	3: "44b8c93782da9854", // spec.requires names the infrastructure nodes system-nodes and platform-pool
 }
 
 // contentFiles are the files a build installs into the management cluster

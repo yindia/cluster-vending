@@ -68,19 +68,46 @@ type Result struct {
 	RequeueAfter time.Duration
 }
 
+// Plan is what Run would do now, done by nobody: it reads every status
+// and holds back what is not due, as Run does, and calls no Create, Update
+// or Delete. Its Retries are the input's (the ones a resolved input
+// carries) and its RequeueAfter is 0: a plan schedules nothing. It is for
+// a caller that compares the walk's step with another installer's before
+// handing the cluster over (PROP-08 step 4, shadow mode).
+func Plan(ctx context.Context, f *backend.Factory, in Input) (Result, error) {
+	p, step, err := start(ctx, f, in)
+	if err != nil {
+		return Result{}, err
+	}
+	return Result{Step: step, Statuses: p.report(), Retries: p.retries}, nil
+}
+
+// start checks the input, reads every status and works out the held step:
+// what Plan and Run share.
+func start(ctx context.Context, f *backend.Factory, in Input) (*pass, dag.Step, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, dag.Step{}, fmt.Errorf("walk cluster %s: %w", in.Target.ClusterID, err)
+	}
+	p, err := resolve(f, in)
+	if err != nil {
+		return nil, dag.Step{}, fmt.Errorf("walk cluster %s: %w", in.Target.ClusterID, err)
+	}
+	p.observe(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, dag.Step{}, fmt.Errorf("walk cluster %s: %w", in.Target.ClusterID, err)
+	}
+	step := p.step().Hold(func(name string) bool { return p.retries[name].Due(p.nodes[name].key, in.Now) })
+	return p, step, nil
+}
+
 // Run is one pass. Its error is for input it cannot walk safely (checked
 // before anything is read or changed) or a context that ended; a failed
 // engine call is not an error of the pass but a retry in the Result.
 func Run(ctx context.Context, f *backend.Factory, in Input) (Result, error) {
-	if err := ctx.Err(); err != nil {
-		return Result{}, fmt.Errorf("walk cluster %s: %w", in.Target.ClusterID, err)
-	}
-	p, err := resolve(f, in)
+	p, step, err := start(ctx, f, in)
 	if err != nil {
-		return Result{}, fmt.Errorf("walk cluster %s: %w", in.Target.ClusterID, err)
+		return Result{}, err
 	}
-	p.observe(ctx)
-	step := p.step().Hold(func(name string) bool { return p.retries[name].Due(p.nodes[name].key, in.Now) })
 	actions := p.actions(step)
 	errs := p.act(ctx, actions)
 	if err := ctx.Err(); err != nil {

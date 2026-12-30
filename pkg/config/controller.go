@@ -107,6 +107,8 @@ var controllerSettings = withNodeGroupSettings([]Setting{
 		Usage: "the longest pause between two attempts at a Helm release that failed to install or upgrade (the pause starts at 1m and doubles, with jitter), e.g. 30m; at least 1m"},
 	{Flag: FlagHelmMaxFailures, Env: EnvHelmMaxFailures, Default: strconv.Itoa(DefaultHelmMaxFailures),
 		Usage: "how many release failures in a row (a hook failed, the rollout timed out, invalid values; not transient API errors) make a component FAILED, with a HelmReleaseFailed event; its retries then stay at --helm-backoff-max until its version or values change or `cluster retry --component` (at least 1)"},
+	{Flag: FlagComponentWalk, Env: EnvComponentWalk, Default: string(ComponentWalkOff),
+		Usage: "how the component walk (PROP-08) runs next to the Helm gate that installs the platform components: off, or shadow, where each cluster pass also plans the walk, writes nothing, and logs where it disagrees with what the gate did"},
 	{Flag: FlagRecommendations, Env: EnvRecommendations, Default: "true",
 		Usage: "every five minutes, read each running cluster's workloads, the usage its metrics-server reports and its own Vertical Pod Autoscalers (read-only, nothing is installed there) and record a week of usage, for resource recommendations (ListClusterRecommendations); false records nothing"},
 	{Flag: FlagReconcileWorkers, Env: EnvReconcileWorkers, Default: strconv.Itoa(DefaultReconcileWorkers),
@@ -154,6 +156,8 @@ type Controller struct {
 	// its component FAILED.
 	HelmBackoffMax  time.Duration
 	HelmMaxFailures int
+	// ComponentWalk is how the component walk runs (--component-walk).
+	ComponentWalk ComponentWalk
 	// Recommendations: sample running clusters for resource
 	// recommendations.
 	Recommendations bool
@@ -235,6 +239,9 @@ func LoadController(flags, env, file LookupFunc) (Controller, error) {
 	}
 	if cfg.HelmMaxFailures, err = strconv.Atoi(v[FlagHelmMaxFailures]); err != nil || cfg.HelmMaxFailures < 1 {
 		errs = append(errs, fmt.Errorf("%s must be a whole number of at least 1, got %q", setting(FlagHelmMaxFailures), v[FlagHelmMaxFailures]))
+	}
+	if cfg.ComponentWalk, err = parseComponentWalk(v[FlagComponentWalk]); err != nil {
+		errs = append(errs, fmt.Errorf("%s %w", setting(FlagComponentWalk), err))
 	}
 	if cfg.Recommendations, err = strconv.ParseBool(v[FlagRecommendations]); err != nil {
 		errs = append(errs, fmt.Errorf("%s must be true or false, got %q", setting(FlagRecommendations), v[FlagRecommendations]))

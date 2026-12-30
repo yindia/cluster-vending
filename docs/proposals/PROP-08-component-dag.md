@@ -311,6 +311,16 @@ come first and the controller last.
    - one copy of the Release-detail and workload readers. They now exist twice; the reconciler
      should use the engine's.
 
+   The order is in the YAML already: the external node `platform-pool` (Karpenter's NodePool and
+   EC2NodeClass, still applied by the cluster's pipeline, which reports it Ready only once Karpenter
+   is) requires `system-nodes`; Karpenter requires `system-nodes`, and every definition placed with
+   `${platform.*}` requires `platform-pool`. `--check` refuses an install that does not reach
+   `system-nodes`, a `${platform.*}` one that does not reach `platform-pool`, and a NodeProvisioner
+   that does. A component edge to `karpenter` is not added yet: the old path
+   (`component.PlanPlatform`, `PlanTenant`) reads component edges and would leave a component out
+   whenever Karpenter is (a cluster without IRSA). It comes with the switch, or `platform-pool`
+   requires the NodeProvisioner in the graph.
+
    Then the walk replaces the gate: `helm_gate.go` ordering, `platform_pool_gate.go`, the phase
    inference and `sequence` go.
 5. **Add-ons as components**: the add-on engine, the definitions from `addons.yaml`, the `addons`

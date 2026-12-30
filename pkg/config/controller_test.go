@@ -35,8 +35,8 @@ func TestLoadController(t *testing.T) {
 		ReconcileWorkers: config.DefaultReconcileWorkers, ScanWorkers: config.DefaultScanWorkers,
 		KubeQPS: config.DefaultKubeQPS, KubeBurst: config.DefaultKubeBurst, UpgradeTimeout: config.DefaultUpgradeTimeout,
 		TeardownTimeout: config.DefaultTeardownTimeout, HelmBackoffMax: config.DefaultHelmBackoffMax, HelmMaxFailures: config.DefaultHelmMaxFailures,
-		NodeGroups: config.DefaultNodeGroups(),
-		AWS:        config.AWS{ManagementAccountID: "111122223333", ManagementRoleARN: managementRole}}
+		ComponentWalk: config.ComponentWalkOff, NodeGroups: config.DefaultNodeGroups(),
+		AWS: config.AWS{ManagementAccountID: "111122223333", ManagementRoleARN: managementRole}}
 	if !reflect.DeepEqual(cfg, want) {
 		t.Errorf("defaults = %+v, want %+v", cfg, want)
 	}
@@ -74,6 +74,7 @@ func TestLoadController(t *testing.T) {
 		"backoff small":   {config.FlagHelmBackoffMax: "30s"},
 		"failures zero":   {config.FlagHelmMaxFailures: "0"},
 		"failures word":   {config.FlagHelmMaxFailures: "many"},
+		"component walk":  {config.FlagComponentWalk: "sometimes"},
 		"teardown zero":   {config.FlagTeardownTimeout: "0s"},
 		"scan workers 0":  {config.FlagScanWorkers: "0"},
 		"scan workers":    {config.FlagScanWorkers: "a few"},
@@ -146,7 +147,7 @@ func TestControllerSettingsAreFew(t *testing.T) {
 	}
 	want := []string{config.FlagConfig, config.FlagMetricsAddr, config.FlagProbeAddr, config.FlagLeaderElect,
 		config.FlagLeaseNamespace, config.FlagServiceAccount, config.FlagAWSManagementRoleARN, config.FlagInstallProviders,
-		config.FlagInstallCatalog, config.FlagRecoverStuckReleases, config.FlagHelmBackoffMax, config.FlagHelmMaxFailures, config.FlagRecommendations,
+		config.FlagInstallCatalog, config.FlagRecoverStuckReleases, config.FlagHelmBackoffMax, config.FlagHelmMaxFailures, config.FlagComponentWalk, config.FlagRecommendations,
 		config.FlagReconcileWorkers, config.FlagScanWorkers, config.FlagKubeQPS, config.FlagKubeBurst,
 		config.FlagAutomaticUpgrades, config.FlagUpgradeTimeout, config.FlagTeardownTimeout,
 		config.FlagProviderCredentialsSecret,
@@ -233,5 +234,25 @@ func TestLoadControllerScanWorkersAndRateLimits(t *testing.T) {
 	}
 	if cfg.ScanWorkers != 2 || cfg.KubeQPS != 120.5 || cfg.KubeBurst != 300 {
 		t.Errorf("scan workers %d, QPS %v, burst %d", cfg.ScanWorkers, cfg.KubeQPS, cfg.KubeBurst)
+	}
+}
+
+// --component-walk is off unless set to shadow, where the component walk
+// plans next to the Helm gate and only logs; anything else (on is not
+// built yet) refuses to start.
+func TestComponentWalk(t *testing.T) {
+	cfg, err := config.LoadController(nil, lookupIn(management(nil)), nil)
+	if err != nil || cfg.ComponentWalk != config.ComponentWalkOff {
+		t.Errorf("default: %q (%v), want off", cfg.ComponentWalk, err)
+	}
+	cfg, err = config.LoadController(nil, lookupIn(management(map[string]string{config.EnvComponentWalk: "shadow"})), nil)
+	if err != nil || cfg.ComponentWalk != config.ComponentWalkShadow {
+		t.Errorf("CV_COMPONENT_WALK=shadow: %q (%v), want shadow", cfg.ComponentWalk, err)
+	}
+	for _, v := range []string{"on", "Shadow", "true"} {
+		_, err := config.LoadController(lookupIn(map[string]string{config.FlagComponentWalk: v}), lookupIn(management(nil)), nil)
+		if err == nil || !strings.Contains(err.Error(), "--"+config.FlagComponentWalk) || !strings.Contains(err.Error(), "off or shadow") {
+			t.Errorf("%q: %v, want an error naming the flag and its values", v, err)
+		}
 	}
 }

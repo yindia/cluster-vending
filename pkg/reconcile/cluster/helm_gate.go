@@ -92,6 +92,10 @@ type gateItem struct {
 	waits bool
 }
 
+// oneHelmOperation is why the gate holds a Release back while another
+// Helm operation of the cluster runs.
+const oneHelmOperation = "one Helm operation per cluster at a time"
+
 // tenantRank puts tenant components after every platform one: they wait
 // for all of them.
 const tenantRank = int32(1<<31 - 1)
@@ -388,7 +392,7 @@ func (g *helmGate) holdMessage(busy string) string {
 	if d := g.live[busy]; d != nil && d.Chart != "" {
 		chart = d.Chart
 	}
-	return fmt.Sprintf("Helm release %s to settle (one Helm operation per cluster at a time)", chart)
+	return fmt.Sprintf("Helm release %s to settle (%s)", chart, oneHelmOperation)
 }
 
 // releasesOf are the object names of the cluster's live Releases of the

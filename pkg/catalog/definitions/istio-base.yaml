@@ -12,6 +12,9 @@ spec:
   management: Platform
   internal: true
   namespace: istio-system
+  # It runs no pod, so it needs no pool: only a cluster with nodes, like
+  # every install (system-nodes, an infrastructure node, PROP-08 4.1).
+  requires: [system-nodes]
   versionGroup: istio
   upgradeOneMinorAtATime: true
   install:

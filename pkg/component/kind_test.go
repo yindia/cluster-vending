@@ -1,6 +1,7 @@
 package component_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -121,5 +122,29 @@ func TestPinValues(t *testing.T) {
 		if (tc.wantErr == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
 			t.Errorf("%q: err = %v, want %q", tc.raw, err, tc.wantErr)
 		}
+	}
+}
+
+// spec.requires names components and infrastructure nodes alike; the
+// definition keeps them apart, so only the graph orders against the
+// infrastructure and nothing that enables components ever looks for it in
+// the catalog.
+func TestDefinitionOfSplitsInfrastructureRequires(t *testing.T) {
+	def := definitionKind("", "null")
+	def.Spec.Requires = []string{component.SystemNodes, "a", component.PlatformPool, "b"}
+
+	got, err := component.DefinitionOf(def)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got.Requires, []string{"a", "b"}) {
+		t.Errorf("requires = %v", got.Requires)
+	}
+	if !slices.Equal(got.RequiresInfrastructure, []string{component.SystemNodes, component.PlatformPool}) {
+		t.Errorf("requires infrastructure = %v", got.RequiresInfrastructure)
+	}
+	if def.Spec.Requires[1] != "a" || len(def.Spec.Requires) != 4 {
+		t.Errorf("the spec changed: %v", def.Spec.Requires)
 	}
 }

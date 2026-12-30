@@ -434,7 +434,8 @@ func entries(t *testing.T) []release.Definition {
 	t.Helper()
 	var out []release.Definition
 	for _, d := range definitions(t) {
-		out = append(out, release.Definition{Name: d.Name, Requires: d.Spec.Requires,
+		requires, _ := component.SplitRequires(d.Spec.Requires)
+		out = append(out, release.Definition{Name: d.Name, Requires: requires,
 			VersionGroup: d.Spec.VersionGroup, OneMinorAtATime: d.Spec.UpgradeOneMinorAtATime})
 	}
 	return out

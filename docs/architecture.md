@@ -878,10 +878,22 @@ they run on (`component.InstallPhase`):
    kyverno-policies for kyverno). istio-base, which runs no pod, does not wait.
    Tenant components come after every platform component.
 
+The same order is in `spec.requires`, for the component graph (PROP-08): its
+infrastructure nodes `system-nodes` (the system group) and `platform-pool`
+(Karpenter's pool, which the cluster's pipeline reports `Ready` only once
+Karpenter is) are names `requires` may use besides components. Karpenter
+requires `system-nodes`, every definition placed with `${platform.*}` requires
+`platform-pool`, and istio-base `system-nodes`. The install path above does not
+read these names; only the graph does.
+
 `controller --check` refuses a definition that uses both `${system.*}` and
 `${platform.*}`, a Karpenter placed on the platform pool, any other definition
 placed on the system group, and a system-group component that requires one on
-the pool. An imported cluster keeps the node group it adopted for both
+the pool. It also refuses a definition named like an infrastructure node, an
+install whose `requires` does not reach `system-nodes` (directly or through what
+it requires), one placed with `${platform.*}` (in its `platformValues` or a
+release pin's values) whose `requires` does not reach `platform-pool`, and a
+NodeProvisioner whose `requires` reaches `platform-pool`. An imported cluster keeps the node group it adopted for both
 placeholders. If the config has no platform pool,
 `${platform.*}` falls back to the system group.
 
@@ -1671,7 +1683,7 @@ while a component uses it.
 | `spec.install.timeout` | duration, 1 m to 60 m | How long each chart's workloads may take to become available after Helm deployed it (judged by the platform), and Helm's hook timeout. |
 | `spec.namespace` | string | Namespace in the workload cluster. Required with `install`. |
 | `spec.includes` | list | Makes the definition a bundle of other definitions. |
-| `spec.requires` | list, up to 16 | Components that must be ready first. |
+| `spec.requires` | list, up to 16 | Components that must be ready first, and the infrastructure nodes `system-nodes` and `platform-pool` (only the component graph orders against these). |
 | `spec.role` | `NodeProvisioner` | The part of the platform it plays ([Roles](#platform-components)). Platform only, one per cloud. Unset: an ordinary component. |
 | `spec.sequence` | int32, 0 to 10000, default 100 | Platform components install in ascending sequence. The `NodeProvisioner` is 0 by its role (CEL: it is not disabled), and 0 is no other definition's; every other shipped definition uses the default. |
 | `spec.sizing` | object | What a Platform component runs, for the sizing rule: `deployments` (`name`, `replicas` and `requests`: `platformValues` paths) and `daemonSets` (`name`, `requests`). Unset: no workload. |

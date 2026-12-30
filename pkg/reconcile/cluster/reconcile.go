@@ -113,8 +113,9 @@ func (s *Reconciler) Reconcile(ctx context.Context, tenantID, id string) error {
 		perr = errors.Join(perr, fmt.Errorf("tenant components: %w", terr))
 	}
 	// The retry was acted on once the components were installed in this
-	// pass (or it named none); a pass that did not get to them keeps it.
-	if r := row.Retry; r != nil && (installed != nil || len(r.Components) == 0) {
+	// pass (or it named none and adopts none); a pass that did not get to
+	// them keeps it.
+	if r := row.Retry; r != nil && (installed != nil || (len(r.Components) == 0 && len(r.Adopt) == 0)) {
 		if err := s.deps.Store.Clusters().ClearRetry(ctx, tenantID, id, r.At); err != nil {
 			perr = errors.Join(perr, fmt.Errorf("clear the retry: %w", err))
 		}

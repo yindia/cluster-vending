@@ -13,13 +13,15 @@ import (
 var retryHeader = []string{"NAME", "KIND", "ACTION", "MESSAGE"}
 
 // ClusterRetry calls ClusterService.RetryCluster: try again what failed on
-// the cluster --id (or only the --component ones, and --upgrade).
+// the cluster --id (or only the --component ones, and --upgrade), and hand
+// the --adopt ones, kept off for the cluster's own install, to the
+// platform.
 func ClusterRetry(ctx context.Context, c Clients, o Options) (proto.Message, error) {
 	if err := o.requireTenant(); err != nil {
 		return nil, err
 	}
 	return call(ctx, &cloudv1.RetryClusterRequest{TenantId: o.Tenant, ClusterId: o.ID, Components: o.RetryComponents,
-		Upgrade: o.RetryUpgrade}, c.Cluster.RetryCluster)
+		Upgrade: o.RetryUpgrade, Adopt: o.RetryAdopt}, c.Cluster.RetryCluster)
 }
 
 // printRetry is what a retry does, one row per item.

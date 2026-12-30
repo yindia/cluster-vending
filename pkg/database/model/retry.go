@@ -9,13 +9,16 @@ import (
 // Retry is a request to recover what failed on a cluster
 // (ClusterService.RetryCluster): the API server records it on the Cluster
 // object and the controller acts on it once, then removes it. Components
-// are the failed platform or tenant components to try again; Upgrade
-// asks to try a failed automatic upgrade again.
+// are the failed platform or tenant components to try again (a component
+// kept off because the cluster runs its own install is checked again);
+// Upgrade asks to try a failed automatic upgrade again; Adopt are the
+// kept-off components whose existing Helm release the platform takes over.
 type Retry struct {
 	At         time.Time `json:"at"`
 	By         string    `json:"by,omitempty"`
 	Components []string  `json:"components,omitempty"`
 	Upgrade    bool      `json:"upgrade,omitempty"`
+	Adopt      []string  `json:"adopt,omitempty"`
 }
 
 // ParseRetry reads the annotation; nil for none or one this build cannot
@@ -42,19 +45,33 @@ func (r *Retry) Has(component string) bool {
 	return r != nil && slices.Contains(r.Components, component)
 }
 
+// Adopts reports whether the retry asks to adopt the component.
+func (r *Retry) Adopts(component string) bool {
+	return r != nil && slices.Contains(r.Adopt, component)
+}
+
 // Merge is r with next added: what was asked before and not yet acted on
 // is kept; the time and who asked are next's.
 func (r *Retry) Merge(next Retry) *Retry {
 	out := next
 	out.Components = slices.Clone(next.Components)
+	out.Adopt = slices.Clone(next.Adopt)
 	if r != nil {
-		for _, c := range r.Components {
-			if !slices.Contains(out.Components, c) {
-				out.Components = append(out.Components, c)
-			}
-		}
+		out.Components = union(out.Components, r.Components)
+		out.Adopt = union(out.Adopt, r.Adopt)
 		out.Upgrade = out.Upgrade || r.Upgrade
 	}
 	slices.Sort(out.Components)
+	slices.Sort(out.Adopt)
 	return &out
+}
+
+// union is a with the names of b it does not have.
+func union(a, b []string) []string {
+	for _, n := range b {
+		if !slices.Contains(a, n) {
+			a = append(a, n)
+		}
+	}
+	return a
 }

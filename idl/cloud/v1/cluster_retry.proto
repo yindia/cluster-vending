@@ -27,6 +27,26 @@ message RetryClusterRequest {
   }];
   // Also try a failed automatic upgrade again.
   bool upgrade = 4;
+  // Components kept off (the cluster runs its own Helm release of them,
+  // listed as NOT_IMPORTED HelmRelease lines of the import plan) to hand to
+  // the platform: its Release takes the existing release over (same name
+  // and namespace: it is upgraded to the platform's chart, version and
+  // values) and the platform owns it from then on, its uninstall with the
+  // component or the cluster included. Typically after the component was
+  // removed from the tool that installed it. Only a kept-off component can
+  // be adopted (INVALID_ARGUMENT otherwise). A retry without adopt checks
+  // the kept-off components it covers again: one whose release is gone is
+  // installed by the platform, one still there stays kept off.
+  repeated string adopt = 5 [(buf.validate.field).repeated = {
+    max_items: 50
+    unique: true
+    items: {
+      string: {
+        min_len: 1
+        max_len: 63
+      }
+    }
+  }];
 }
 
 message RetryClusterResponse {
@@ -63,4 +83,10 @@ enum RetryAction {
   RETRY_ACTION_FIX = 2;
   // It has not failed: nothing to retry.
   RETRY_ACTION_NOTHING = 3;
+  // Kept off, and adopted: the platform takes the cluster's own Helm
+  // release over on its next pass (message says what it installs).
+  RETRY_ACTION_ADOPT = 4;
+  // Kept off: whether the cluster's own Helm release is still there is
+  // checked again on the next pass; gone, the platform installs its own.
+  RETRY_ACTION_RECHECK = 5;
 }

@@ -201,9 +201,11 @@ func (s *Reconciler) installPlatform(ctx context.Context, row *model.Cluster) (*
 	// Existing installs (platform_existing.go): a component the cluster
 	// already runs its own Helm release of is kept off, and nothing is
 	// installed before that is known.
+	var kept map[string]keptOff
 	if problem == "" {
 		existing := s.checkExisting(ctx, row, in, s.gateOf(ctx, row, in.Plan.Namespace))
-		in, problem = withoutKeptOff(in, existing.keptOff), existing.problem
+		kept = existing.keptOff
+		in, problem = withoutKeptOff(in, kept), existing.problem
 	}
 	if problem != "" {
 		p := unavailable(in.Entries, release, problem)
@@ -255,6 +257,11 @@ func (s *Reconciler) installPlatform(ctx context.Context, row *model.Cluster) (*
 		plan.UsageGate = walking.usageDecide(s, plan)
 	}
 	plan.ReleaseGate = catalog.releaseGate(gate, plan.ReleaseGate)
+	if !s.walkOn() {
+		// What requires a kept-off component waits for the cluster's own
+		// release to be deployed, as the walk's graph has it wait.
+		plan.ReleaseGate = s.keptOffGate(ctx, row, in, kept, gate, plan.ReleaseGate)
+	}
 	owner := reconcile.Owner{TenantID: row.TenantID, CloudAccountID: row.CloudAccountID, Kind: model.OwnerClusterComponents, ID: row.ID}
 	inventory := catalog.inventory(ctx, gate, in.Plan.ClusterPrefix, s.deps.Inventory(owner))
 	if preserve {

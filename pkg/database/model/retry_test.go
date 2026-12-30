@@ -43,3 +43,19 @@ func TestRetryMerge(t *testing.T) {
 		t.Fatalf("merge into none = %+v", fresh)
 	}
 }
+
+// The components to adopt add up too, and are asked about apart from the
+// ones to retry.
+func TestRetryMergeAdopt(t *testing.T) {
+	first := &Retry{At: time.Unix(1, 0), Adopt: []string{"karpenter"}}
+
+	got := first.Merge(Retry{At: time.Unix(2, 0), Adopt: []string{"aws-load-balancer-controller", "karpenter"}})
+
+	if len(got.Adopt) != 2 || !got.Adopts("karpenter") || !got.Adopts("aws-load-balancer-controller") || got.Has("karpenter") {
+		t.Fatalf("merged = %+v", got)
+	}
+	var none *Retry
+	if none.Adopts("x") {
+		t.Error("nil retry adopts something")
+	}
+}

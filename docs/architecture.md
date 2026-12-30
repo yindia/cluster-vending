@@ -463,12 +463,14 @@ the cluster's Helm storage (Secrets with `owner=helm`, the driver provider-helm
 uses) for each Helm release of the cluster's platform components: main chart,
 CRD chart, companions. A release in the component's namespace with no Release
 object of this cluster naming it is the cluster's own. That component is kept
-off for good. The Helm gate, the walk, a removal and the cluster's deletion
-never install, upgrade or uninstall it. Only IAM the platform wrote for it
-before it was kept off is deleted.
-What requires it is installed against the cluster's own install. In the walk's
-graph it is an external node read from that release: `deployed` is Ready,
-`failed` Failed, `pending-*` Progressing, gone Absent. A release of that name
+off. The Helm gate, the walk, a removal and the cluster's deletion never
+install, upgrade or uninstall it. Only IAM the platform wrote for it before it
+was kept off is deleted.
+What requires it is installed against the cluster's own install, once that is
+deployed. In the walk's graph it is an external node read from that release:
+`deployed` is Ready, `failed` Failed, `pending-*` Progressing, gone Absent.
+With the walk off, the Helm gate holds what requires it the same way, with the
+same reason ("waiting for karpenter (Progressing)"). A release of that name
 only in another namespace is a warning. The takeover's check also lists the
 NodePools and EC2NodeClasses the cluster came with. Everything found is stored
 in the cluster's adoption (`existingInstalls`, next to `skipPlatformComponents`)
@@ -486,8 +488,30 @@ EC2NodeClass of the cluster's own with the same name. A deletion's node groups
 stage deletes only the platform's own Karpenter objects: those with
 `cloud.cluster-vending.io/managed-by: platform`, and NodeClaims of such a pool.
 So the platform never adopts or deletes a Helm release or Karpenter object it
-did not create. A component the cluster runs under another release name is not
-detected: both installs run side by side.
+did not create, unless the tenant asks. A component the cluster runs under
+another release name is not detected: both installs run side by side.
+
+A kept-off component stays kept off until `cluster retry` changes it:
+
+- `cluster retry --id <cluster>` (everything) or `--component <name>` checks
+  the kept-off component again. If its release is gone, it is no longer kept
+  off and the platform installs its own in the same pass. If it is still
+  there, it stays kept off; its import plan line and a `ComponentKeptOff`
+  event say it was checked again. The response has a `Recheck` line for it.
+- `cluster retry --id <cluster> --adopt <name>` hands the release to the
+  platform, typically after it was removed from Terraform. Only a kept-off
+  component can be adopted; any other name is `INVALID_ARGUMENT`. The
+  response says what happens, for example "karpenter: the existing Helm
+  release karpenter in kube-system will be upgraded to the platform's chart
+  karpenter 1.8.1 and owned by the platform". On the next pass the entry moves
+  from `keptOff` to `adopted` in `existingInstalls`, a `ComponentAdopted`
+  event is told, and the import plan line becomes `CarriedOver`. The
+  platform writes the component's Release with the release's name and
+  namespace, so provider-helm upgrades it to the platform's chart, version
+  and values. From then on it is a platform component like any other: it is
+  upgraded, removed with its definition and uninstalled with the cluster.
+  Adopting a kept-off Karpenter unblocks the platform pool, which then waits
+  for the platform's Karpenter to be Ready.
 
 An adopted add-on keeps how it reaches AWS. If its service account already has
 a Pod Identity association with a role, the takeover adopts that role under its
@@ -2338,7 +2362,8 @@ list is in `pkg/reconcile/events.go`):
 | Network, Cluster | `Provisioning`, `Updating`, `Running`, `Ready` | Normal | The state of the resources was reached. |
 | Network, Cluster | `Failed` | Warning | A resource failed or vanished, or the pass could not apply the change. |
 | Network, Cluster | `ImportDiscovered`, `ImportBlocked`, `TakenOver` | Normal, Warning, Normal | The import's plan, and the takeover. |
-| Cluster | `ComponentKeptOff` | Warning (Normal for the NodePools listed) | The cluster runs its own Helm release of a platform component, which is kept off; a release of a component's name in another namespace; the NodePools and EC2NodeClasses a taken-over cluster came with. |
+| Cluster | `ComponentKeptOff` | Warning (Normal for the NodePools listed and a retry's check) | The cluster runs its own Helm release of a platform component, which is kept off; a release of a component's name in another namespace; the NodePools and EC2NodeClasses a taken-over cluster came with; a retry found a kept-off release still there, or gone. |
+| Cluster | `ComponentAdopted` | Normal | `cluster retry --adopt`: the platform takes a kept-off component's existing Helm release over. |
 | Network, Cluster | `PlatformFrozen`, `PlatformUnfrozen`, `LetThrough` | Normal | The freeze holds the object, ended, or lets it through. |
 | Network, Cluster | `Repaired` | Normal | An object deleted in the management cluster was created again. |
 | Network, Cluster | `CodeChangeStarted`, `CodeChangeFinished`, `CodeChangeHalted` | Normal, Normal, Warning | A code change rolls out, is applied, or halts. |

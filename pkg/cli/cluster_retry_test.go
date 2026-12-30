@@ -64,3 +64,24 @@ func TestClusterRetryNothingFailed(t *testing.T) {
 		t.Fatalf("%v:\n%s", err, out.String())
 	}
 }
+
+// --adopt is sent as the components to adopt, and the ADOPT item printed.
+func TestClusterRetryAdopt(t *testing.T) {
+	api := &retryService{res: &cloudv1.RetryClusterResponse{Items: []*cloudv1.RetryItem{
+		{Name: "karpenter", Kind: cloudv1.RetryItemKind_RETRY_ITEM_KIND_PLATFORM_COMPONENT, Action: cloudv1.RetryAction_RETRY_ACTION_ADOPT,
+			Message: "karpenter: the existing Helm release karpenter in kube-system will be upgraded to the platform's chart karpenter 1.8.1"},
+	}}}
+	var out bytes.Buffer
+
+	err := Run(t.Context(), ClusterRetry, Clients{Cluster: api}, Options{Tenant: "acme", ID: retryClusterID, RetryAdopt: []string{"karpenter"}}, &out, OutputTable)
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(api.got.GetAdopt(), []string{"karpenter"}) || len(api.got.GetComponents()) != 0 {
+		t.Errorf("request = %v", api.got)
+	}
+	if got := out.String(); !strings.Contains(got, "Adopt") || !strings.Contains(got, "kube-system will be upgraded") {
+		t.Errorf("output:\n%s", got)
+	}
+}

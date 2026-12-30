@@ -4,7 +4,10 @@ import (
 	"strings"
 	"testing"
 
+	"connectrpc.com/connect/v2"
+
 	cloudv1 "github.com/yindia/cluster-vending/pkg/gen/go/cloud/v1"
+	reconcilecluster "github.com/yindia/cluster-vending/pkg/reconcile/cluster"
 )
 
 const (
@@ -40,7 +43,7 @@ func byName(items []*cloudv1.RetryItem) map[string]*cloudv1.RetryItem {
 func TestRetryPlanEverythingFailed(t *testing.T) {
 	comps, rollout := failingCluster()
 
-	items, retry, err := retryPlan(comps, rollout, nil, nil, false)
+	items, retry, err := retryPlan(comps, nil, rollout, nil, retryAsk{})
 
 	if err != nil {
 		t.Fatal(err)
@@ -68,7 +71,7 @@ func TestRetryPlanEverythingFailed(t *testing.T) {
 func TestRetryPlanNamed(t *testing.T) {
 	comps, rollout := failingCluster()
 
-	items, retry, err := retryPlan(comps, rollout, nil, []string{"istiod", "kyverno"}, false)
+	items, retry, err := retryPlan(comps, nil, rollout, nil, retryAsk{names: []string{"istiod", "kyverno"}})
 
 	if err != nil {
 		t.Fatal(err)
@@ -83,10 +86,10 @@ func TestRetryPlanNamed(t *testing.T) {
 	if retry.Upgrade || len(retry.Components) != 1 || !retry.Has("kyverno") {
 		t.Errorf("request = %+v", retry)
 	}
-	if _, _, err := retryPlan(comps, rollout, nil, []string{"nope"}, false); err == nil || !strings.Contains(err.Error(), "nope") {
+	if _, _, err := retryPlan(comps, nil, rollout, nil, retryAsk{names: []string{"nope"}}); err == nil || !strings.Contains(err.Error(), "nope") {
 		t.Errorf("unknown component: %v", err)
 	}
-	items, retry, _ = retryPlan(comps, nil, nil, nil, true)
+	items, retry, _ = retryPlan(comps, nil, nil, nil, retryAsk{upgrade: true})
 	if up := byName(items)[upgradeItem]; up.GetAction() != cloudv1.RetryAction_RETRY_ACTION_NOTHING || retry.Upgrade {
 		t.Errorf("no failed upgrade: %v, %+v", up, retry)
 	}
@@ -96,9 +99,88 @@ func TestRetryPlanNamed(t *testing.T) {
 func TestRetryPlanNothingFailed(t *testing.T) {
 	comps := []retryComponent{{Name: "istiod", Kind: cloudv1.RetryItemKind_RETRY_ITEM_KIND_PLATFORM_COMPONENT, Phase: phaseReady}}
 
-	items, retry, err := retryPlan(comps, nil, nil, nil, false)
+	items, retry, err := retryPlan(comps, nil, nil, nil, retryAsk{})
 
 	if err != nil || len(items) != 0 || retry.Upgrade || len(retry.Components) != 0 {
 		t.Fatalf("items = %v, request = %+v, err = %v", items, retry, err)
+	}
+}
+
+// keptKarpenter is a cluster whose Karpenter is kept off: it runs its own
+// Helm release of it.
+func keptKarpenter() []reconcilecluster.KeptOffInstall {
+	return []reconcilecluster.KeptOffInstall{{Name: "karpenter", Release: "karpenter", Namespace: "kube-system",
+		Chart: "karpenter", Version: "1.8.1"}}
+}
+
+// --adopt of a kept-off component: one ADOPT item saying what happens to
+// the cluster's release, recorded as an adoption (not a retry).
+func TestRetryPlanAdoptsAKeptOffComponent(t *testing.T) {
+	comps, rollout := failingCluster()
+
+	items, retry, err := retryPlan(comps[2:3], keptKarpenter(), rollout, nil, retryAsk{adopt: []string{"karpenter"}})
+
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %v, want the adoption only", items)
+	}
+	want := "karpenter: the existing Helm release karpenter in kube-system will be upgraded to the platform's chart karpenter 1.8.1 and owned by the platform"
+	if it := items[0]; it.GetAction() != cloudv1.RetryAction_RETRY_ACTION_ADOPT || !strings.HasPrefix(it.GetMessage(), want) ||
+		it.GetKind() != cloudv1.RetryItemKind_RETRY_ITEM_KIND_PLATFORM_COMPONENT {
+		t.Errorf("item = %v, want ADOPT: %s", it, want)
+	}
+	if !retry.Adopts("karpenter") || retry.Has("karpenter") || retry.Upgrade || len(retry.Components) != 0 {
+		t.Errorf("request = %+v, want karpenter adopted only", retry)
+	}
+}
+
+// Only a kept-off component can be adopted: any other name is refused,
+// saying which are kept off.
+func TestRetryPlanRefusesToAdoptWhatIsNotKeptOff(t *testing.T) {
+	comps, rollout := failingCluster()
+	for _, tt := range []struct {
+		name string
+		kept []reconcilecluster.KeptOffInstall
+		want string
+	}{
+		{"istiod", keptKarpenter(), "kept off on this cluster: karpenter"},
+		{"nope", nil, "kept off on this cluster: none"},
+	} {
+		_, _, err := retryPlan(comps, tt.kept, rollout, nil, retryAsk{adopt: []string{tt.name}})
+		if connect.CodeOf(err) != connect.CodeInvalidArgument || !strings.Contains(err.Error(), tt.name) || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("adopt %s: %v, want InvalidArgument saying %q", tt.name, err, tt.want)
+		}
+	}
+	if _, _, err := retryPlan(comps, keptKarpenter(), rollout, nil, retryAsk{names: []string{"karpenter"}, adopt: []string{"karpenter"}}); connect.CodeOf(err) != connect.CodeInvalidArgument {
+		t.Errorf("retried and adopted at once: %v, want InvalidArgument", err)
+	}
+}
+
+// A retry of everything, or one naming a kept-off component, checks the
+// kept-off components again: a RECHECK item each, recorded as a retry of
+// the component.
+func TestRetryPlanRechecksKeptOffComponents(t *testing.T) {
+	ready := []retryComponent{{Name: "istiod", Kind: cloudv1.RetryItemKind_RETRY_ITEM_KIND_PLATFORM_COMPONENT, Phase: phaseReady}}
+	for _, ask := range []retryAsk{{}, {names: []string{"karpenter"}}} {
+		items, retry, err := retryPlan(ready, keptKarpenter(), nil, nil, ask)
+
+		if err != nil {
+			t.Fatal(err)
+		}
+		it := byName(items)["karpenter"]
+		if len(items) != 1 || it.GetAction() != cloudv1.RetryAction_RETRY_ACTION_RECHECK ||
+			!strings.Contains(it.GetMessage(), "checked again") || !strings.Contains(it.GetMessage(), "--adopt karpenter") {
+			t.Errorf("%+v: items = %v, want karpenter RECHECK", ask, items)
+		}
+		if !retry.Has("karpenter") || retry.Adopts("karpenter") {
+			t.Errorf("%+v: request = %+v, want karpenter checked again", ask, retry)
+		}
+	}
+	// The upgrade alone does not check them.
+	items, retry, _ := retryPlan(ready, keptKarpenter(), nil, nil, retryAsk{upgrade: true})
+	if byName(items)["karpenter"] != nil || retry.Has("karpenter") {
+		t.Errorf("upgrade only: %v, %+v", items, retry)
 	}
 }

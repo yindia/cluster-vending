@@ -11,7 +11,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file cloud/v1/cluster_retry.proto.
  */
 export const file_cloud_v1_cluster_retry: GenFile = /*@__PURE__*/
-  fileDesc("ChxjbG91ZC92MS9jbHVzdGVyX3JldHJ5LnByb3RvEghjbG91ZC52MSKwAQoTUmV0cnlDbHVzdGVyUmVxdWVzdBJCCgl0ZW5hbnRfaWQYASABKAlCL7pILHIqEAEYODIkXlthLXowLTldKFthLXowLTktXXswLDU0fVthLXowLTldKT8kEhwKCmNsdXN0ZXJfaWQYAiABKAlCCLpIBXIDsAEBEiYKCmNvbXBvbmVudHMYAyADKAlCErpID5IBDBAyGAEiBnIEEAEYPxIPCgd1cGdyYWRlGAQgASgIIjoKFFJldHJ5Q2x1c3RlclJlc3BvbnNlEiIKBWl0ZW1zGAEgAygLMhMuY2xvdWQudjEuUmV0cnlJdGVtIngKCVJldHJ5SXRlbRIMCgRuYW1lGAEgASgJEiUKBGtpbmQYAiABKA4yFy5jbG91ZC52MS5SZXRyeUl0ZW1LaW5kEiUKBmFjdGlvbhgDIAEoDjIVLmNsb3VkLnYxLlJldHJ5QWN0aW9uEg8KB21lc3NhZ2UYBCABKAkqmwEKDVJldHJ5SXRlbUtpbmQSHwobUkVUUllfSVRFTV9LSU5EX1VOU1BFQ0lGSUVEEAASJgoiUkVUUllfSVRFTV9LSU5EX1BMQVRGT1JNX0NPTVBPTkVOVBABEiQKIFJFVFJZX0lURU1fS0lORF9URU5BTlRfQ09NUE9ORU5UEAISGwoXUkVUUllfSVRFTV9LSU5EX1VQR1JBREUQAypzCgtSZXRyeUFjdGlvbhIcChhSRVRSWV9BQ1RJT05fVU5TUEVDSUZJRUQQABIWChJSRVRSWV9BQ1RJT05fUkVUUlkQARIUChBSRVRSWV9BQ1RJT05fRklYEAISGAoUUkVUUllfQUNUSU9OX05PVEhJTkcQA0KhAQoMY29tLmNsb3VkLnYxQhFDbHVzdGVyUmV0cnlQcm90b1ABWj1naXRodWIuY29tL3lpbmRpYS9jbHVzdGVyLXZlbmRpbmcvcGtnL2dlbi9nby9jbG91ZC92MTtjbG91ZHYxogIDQ1hYqgIIQ2xvdWQuVjHKAghDbG91ZFxWMeICFENsb3VkXFYxXEdQQk1ldGFkYXRh6gIJQ2xvdWQ6OlYxYgZwcm90bzM", [file_buf_validate_validate]);
+  fileDesc("ChxjbG91ZC92MS9jbHVzdGVyX3JldHJ5LnByb3RvEghjbG91ZC52MSLTAQoTUmV0cnlDbHVzdGVyUmVxdWVzdBJCCgl0ZW5hbnRfaWQYASABKAlCL7pILHIqEAEYODIkXlthLXowLTldKFthLXowLTktXXswLDU0fVthLXowLTldKT8kEhwKCmNsdXN0ZXJfaWQYAiABKAlCCLpIBXIDsAEBEiYKCmNvbXBvbmVudHMYAyADKAlCErpID5IBDBAyGAEiBnIEEAEYPxIPCgd1cGdyYWRlGAQgASgIEiEKBWFkb3B0GAUgAygJQhK6SA+SAQwQMhgBIgZyBBABGD8iOgoUUmV0cnlDbHVzdGVyUmVzcG9uc2USIgoFaXRlbXMYASADKAsyEy5jbG91ZC52MS5SZXRyeUl0ZW0ieAoJUmV0cnlJdGVtEgwKBG5hbWUYASABKAkSJQoEa2luZBgCIAEoDjIXLmNsb3VkLnYxLlJldHJ5SXRlbUtpbmQSJQoGYWN0aW9uGAMgASgOMhUuY2xvdWQudjEuUmV0cnlBY3Rpb24SDwoHbWVzc2FnZRgEIAEoCSqbAQoNUmV0cnlJdGVtS2luZBIfChtSRVRSWV9JVEVNX0tJTkRfVU5TUEVDSUZJRUQQABImCiJSRVRSWV9JVEVNX0tJTkRfUExBVEZPUk1fQ09NUE9ORU5UEAESJAogUkVUUllfSVRFTV9LSU5EX1RFTkFOVF9DT01QT05FTlQQAhIbChdSRVRSWV9JVEVNX0tJTkRfVVBHUkFERRADKqUBCgtSZXRyeUFjdGlvbhIcChhSRVRSWV9BQ1RJT05fVU5TUEVDSUZJRUQQABIWChJSRVRSWV9BQ1RJT05fUkVUUlkQARIUChBSRVRSWV9BQ1RJT05fRklYEAISGAoUUkVUUllfQUNUSU9OX05PVEhJTkcQAxIWChJSRVRSWV9BQ1RJT05fQURPUFQQBBIYChRSRVRSWV9BQ1RJT05fUkVDSEVDSxAFQqEBCgxjb20uY2xvdWQudjFCEUNsdXN0ZXJSZXRyeVByb3RvUAFaPWdpdGh1Yi5jb20veWluZGlhL2NsdXN0ZXItdmVuZGluZy9wa2cvZ2VuL2dvL2Nsb3VkL3YxO2Nsb3VkdjGiAgNDWFiqAghDbG91ZC5WMcoCCENsb3VkXFYx4gIUQ2xvdWRcVjFcR1BCTWV0YWRhdGHqAglDbG91ZDo6VjFiBnByb3RvMw", [file_buf_validate_validate]);
 
 /**
  * @generated from message cloud.v1.RetryClusterRequest
@@ -45,6 +45,22 @@ export type RetryClusterRequest = Message<"cloud.v1.RetryClusterRequest"> & {
    * @generated from field: bool upgrade = 4;
    */
   upgrade: boolean;
+
+  /**
+   * Components kept off (the cluster runs its own Helm release of them,
+   * listed as NOT_IMPORTED HelmRelease lines of the import plan) to hand to
+   * the platform: its Release takes the existing release over (same name
+   * and namespace: it is upgraded to the platform's chart, version and
+   * values) and the platform owns it from then on, its uninstall with the
+   * component or the cluster included. Typically after the component was
+   * removed from the tool that installed it. Only a kept-off component can
+   * be adopted (INVALID_ARGUMENT otherwise). A retry without adopt checks
+   * the kept-off components it covers again: one whose release is gone is
+   * installed by the platform, one still there stays kept off.
+   *
+   * @generated from field: repeated string adopt = 5;
+   */
+  adopt: string[];
 };
 
 /**
@@ -178,6 +194,22 @@ export enum RetryAction {
    * @generated from enum value: RETRY_ACTION_NOTHING = 3;
    */
   NOTHING = 3,
+
+  /**
+   * Kept off, and adopted: the platform takes the cluster's own Helm
+   * release over on its next pass (message says what it installs).
+   *
+   * @generated from enum value: RETRY_ACTION_ADOPT = 4;
+   */
+  ADOPT = 4,
+
+  /**
+   * Kept off: whether the cluster's own Helm release is still there is
+   * checked again on the next pass; gone, the platform installs its own.
+   *
+   * @generated from enum value: RETRY_ACTION_RECHECK = 5;
+   */
+  RECHECK = 5,
 }
 
 /**

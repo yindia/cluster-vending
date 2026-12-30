@@ -82,12 +82,24 @@ type keptOff struct {
 	Name      string `json:"name"`
 	Release   string `json:"release"`
 	Namespace string `json:"namespace"`
+	// Chart and Version are the platform's chart and its version an
+	// adoption would install over the release, as of the last pass.
+	Chart   string `json:"chart,omitempty"`
+	Version string `json:"version,omitempty"`
+	// Rechecked is when a retry last found the release still there (RFC
+	// 3339); "" when none has.
+	Rechecked string `json:"rechecked,omitempty"`
 }
 
 // why is the line the plan and the events say of k.
 func (k keptOff) why() string {
-	return fmt.Sprintf("%s: kept off, an existing Helm release %s in %s was not installed by the platform; "+
-		"the platform does not install, upgrade or uninstall it", k.Name, k.Release, k.Namespace)
+	out := fmt.Sprintf("%s: kept off, an existing Helm release %s in %s was not installed by the platform; "+
+		"the platform does not install, upgrade or uninstall it (cluster retry --adopt %s hands it to the platform)",
+		k.Name, k.Release, k.Namespace, k.Name)
+	if k.Rechecked != "" {
+		out += fmt.Sprintf("; checked again at %s (cluster retry): still there", k.Rechecked)
+	}
+	return out
 }
 
 // existingInstalls is what the checks found, as stored.
@@ -96,6 +108,10 @@ type existingInstalls struct {
 	// were read once).
 	Checked bool      `json:"checked,omitempty"`
 	KeptOff []keptOff `json:"keptOff,omitempty"`
+	// Adopted are the components once kept off whose existing release the
+	// tenant handed to the platform (cluster retry --adopt,
+	// platform_adopt.go): the platform's from then on.
+	Adopted []adoptedInstall `json:"adopted,omitempty"`
 	// Elsewhere are the warnings for a release of a component's name in
 	// another namespace.
 	Elsewhere []string `json:"elsewhere,omitempty"`
@@ -258,10 +274,15 @@ type existingCheck struct {
 // reaches no workload cluster (NodeGroupClients nil: tests, a deployment
 // without workload access).
 func (s *Reconciler) checkExisting(ctx context.Context, row *model.Cluster, in component.PlatformInput, gate *helmGate) existingCheck {
-	stored := storedExisting(row)
-	out := existingCheck{keptOff: keptOffComponents(row)}
+	retry, _ := ctx.Value(retryKey{}).(*model.Retry)
+	stored, problem := s.adoptExisting(ctx, row, in, retry)
+	out := existingCheck{keptOff: keptOffComponents(row), problem: problem}
+	if problem != "" {
+		return out
+	}
+	recheck := rechecking(stored, retry)
 	first := row.Imported && !stored.Checked
-	candidates := s.uncreated(ctx, in, gate, out.keptOff)
+	candidates := s.uncreated(ctx, in, gate, notChecked(stored, recheck))
 	if len(candidates) == 0 && !first {
 		return out
 	}
@@ -278,7 +299,7 @@ func (s *Reconciler) checkExisting(ctx context.Context, row *model.Cluster, in c
 		out.problem = "the workload cluster cannot be read to check for existing Helm releases: " + err.Error()
 		return out
 	}
-	next := merged(stored, found, first)
+	next := withPlatformCharts(markRechecked(merged(withoutKeptOffNames(stored, recheck), found, first), recheck, retry), in)
 	if !existingChanged(stored, next) {
 		return out
 	}
@@ -287,20 +308,21 @@ func (s *Reconciler) checkExisting(ctx context.Context, row *model.Cluster, in c
 		return out
 	}
 	s.noteExisting(ctx, row, stored, next)
+	s.noteRechecked(ctx, row, recheck, next)
 	out.keptOff = keptOffComponents(row)
 	return out
 }
 
-// uncreated are the entries not kept off none of whose Release objects
+// uncreated are the entries not skipped (kept off, adopted) none of whose Release objects
 // exist on the management cluster: a component the platform has not
 // started to install. All of them when the Releases cannot be read.
-func (s *Reconciler) uncreated(ctx context.Context, in component.PlatformInput, gate *helmGate, kept map[string]keptOff) []component.PlatformEntry {
+func (s *Reconciler) uncreated(ctx context.Context, in component.PlatformInput, gate *helmGate, skip map[string]bool) []component.PlatformEntry {
 	gate.load(ctx)
 	gate.mu.Lock()
 	defer gate.mu.Unlock()
 	var out []component.PlatformEntry
 	for _, e := range in.Entries {
-		if _, ok := kept[e.Name]; ok {
+		if skip[e.Name] {
 			continue
 		}
 		started := false
@@ -358,7 +380,7 @@ func (s *Reconciler) findExisting(ctx context.Context, c client.Reader, candidat
 // merged is stored with what a pass found.
 func merged(stored, found existingInstalls, first bool) existingInstalls {
 	out := existingInstalls{Checked: stored.Checked || first, KeptOff: slices.Clone(stored.KeptOff),
-		Elsewhere: slices.Clone(stored.Elsewhere), NodeObjects: slices.Clone(stored.NodeObjects)}
+		Adopted: slices.Clone(stored.Adopted), Elsewhere: slices.Clone(stored.Elsewhere), NodeObjects: slices.Clone(stored.NodeObjects)}
 	for _, k := range found.KeptOff {
 		if !slices.ContainsFunc(out.KeptOff, func(o keptOff) bool { return o.Name == k.Name }) {
 			out.KeptOff = append(out.KeptOff, k)
@@ -428,6 +450,10 @@ func withExistingLines(lines []*cloudv1.ImportedResource, e existingInstalls) []
 	for _, k := range e.KeptOff {
 		add(helmReleaseKind, k.Namespace+"/"+k.Release, k.why())
 	}
+	for _, a := range e.Adopted {
+		out = append(out, &cloudv1.ImportedResource{Kind: helmReleaseKind, ExternalName: a.Namespace + "/" + a.Release,
+			SpecPath: existingSpecPath, Disposition: cloudv1.Disposition_DISPOSITION_CARRIED_OVER, Detail: a.why()})
+	}
 	for _, w := range e.Elsewhere {
 		add(helmReleaseKind, "", "warning: "+w)
 	}
@@ -450,6 +476,14 @@ func (s *Reconciler) noteExisting(ctx context.Context, row *model.Cluster, befor
 		reconcile.AddNote(ctx, reconcile.Warning(reconcile.ReasonComponentKeptOff, k.why()))
 		s.logger().WarnContext(ctx, "platform component kept off: the cluster runs its own", "cluster_id", row.ID,
 			"component", k.Name, "release", k.Release, "namespace", k.Namespace)
+	}
+	for _, a := range next.Adopted {
+		if slices.ContainsFunc(before.Adopted, func(o adoptedInstall) bool { return o.Name == a.Name }) {
+			continue
+		}
+		reconcile.AddNote(ctx, reconcile.Normal(reconcile.ReasonComponentAdopted, a.why()))
+		s.logger().InfoContext(ctx, "platform component adopted: the platform takes the cluster's own release over", "cluster_id", row.ID,
+			"component", a.Name, "release", a.Release, "namespace", a.Namespace, "by", a.By)
 	}
 	for _, w := range next.Elsewhere {
 		if !slices.Contains(before.Elsewhere, w) {

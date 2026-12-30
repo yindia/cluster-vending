@@ -88,6 +88,12 @@ const (
 	RetryAction_RETRY_ACTION_FIX RetryAction = 2
 	// It has not failed: nothing to retry.
 	RetryAction_RETRY_ACTION_NOTHING RetryAction = 3
+	// Kept off, and adopted: the platform takes the cluster's own Helm
+	// release over on its next pass (message says what it installs).
+	RetryAction_RETRY_ACTION_ADOPT RetryAction = 4
+	// Kept off: whether the cluster's own Helm release is still there is
+	// checked again on the next pass; gone, the platform installs its own.
+	RetryAction_RETRY_ACTION_RECHECK RetryAction = 5
 )
 
 // Enum value maps for RetryAction.
@@ -97,12 +103,16 @@ var (
 		1: "RETRY_ACTION_RETRY",
 		2: "RETRY_ACTION_FIX",
 		3: "RETRY_ACTION_NOTHING",
+		4: "RETRY_ACTION_ADOPT",
+		5: "RETRY_ACTION_RECHECK",
 	}
 	RetryAction_value = map[string]int32{
 		"RETRY_ACTION_UNSPECIFIED": 0,
 		"RETRY_ACTION_RETRY":       1,
 		"RETRY_ACTION_FIX":         2,
 		"RETRY_ACTION_NOTHING":     3,
+		"RETRY_ACTION_ADOPT":       4,
+		"RETRY_ACTION_RECHECK":     5,
 	}
 )
 
@@ -143,7 +153,18 @@ type RetryClusterRequest struct {
 	// everything that failed.
 	Components []string `protobuf:"bytes,3,rep,name=components,proto3" json:"components,omitempty"`
 	// Also try a failed automatic upgrade again.
-	Upgrade       bool `protobuf:"varint,4,opt,name=upgrade,proto3" json:"upgrade,omitempty"`
+	Upgrade bool `protobuf:"varint,4,opt,name=upgrade,proto3" json:"upgrade,omitempty"`
+	// Components kept off (the cluster runs its own Helm release of them,
+	// listed as NOT_IMPORTED HelmRelease lines of the import plan) to hand to
+	// the platform: its Release takes the existing release over (same name
+	// and namespace: it is upgraded to the platform's chart, version and
+	// values) and the platform owns it from then on, its uninstall with the
+	// component or the cluster included. Typically after the component was
+	// removed from the tool that installed it. Only a kept-off component can
+	// be adopted (INVALID_ARGUMENT otherwise). A retry without adopt checks
+	// the kept-off components it covers again: one whose release is gone is
+	// installed by the platform, one still there stays kept off.
+	Adopt         []string `protobuf:"bytes,5,rep,name=adopt,proto3" json:"adopt,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -204,6 +225,13 @@ func (x *RetryClusterRequest) GetUpgrade() bool {
 		return x.Upgrade
 	}
 	return false
+}
+
+func (x *RetryClusterRequest) GetAdopt() []string {
+	if x != nil {
+		return x.Adopt
+	}
+	return nil
 }
 
 type RetryClusterResponse struct {
@@ -326,7 +354,7 @@ var File_cloud_v1_cluster_retry_proto protoreflect.FileDescriptor
 
 const file_cloud_v1_cluster_retry_proto_rawDesc = "" +
 	"\n" +
-	"\x1ccloud/v1/cluster_retry.proto\x12\bcloud.v1\x1a\x1bbuf/validate/validate.proto\"\xda\x01\n" +
+	"\x1ccloud/v1/cluster_retry.proto\x12\bcloud.v1\x1a\x1bbuf/validate/validate.proto\"\x84\x02\n" +
 	"\x13RetryClusterRequest\x12L\n" +
 	"\ttenant_id\x18\x01 \x01(\tB/\xbaH,r*\x10\x01\x1882$^[a-z0-9]([a-z0-9-]{0,54}[a-z0-9])?$R\btenantId\x12'\n" +
 	"\n" +
@@ -334,7 +362,8 @@ const file_cloud_v1_cluster_retry_proto_rawDesc = "" +
 	"\n" +
 	"components\x18\x03 \x03(\tB\x12\xbaH\x0f\x92\x01\f\x102\x18\x01\"\x06r\x04\x10\x01\x18?R\n" +
 	"components\x12\x18\n" +
-	"\aupgrade\x18\x04 \x01(\bR\aupgrade\"A\n" +
+	"\aupgrade\x18\x04 \x01(\bR\aupgrade\x12(\n" +
+	"\x05adopt\x18\x05 \x03(\tB\x12\xbaH\x0f\x92\x01\f\x102\x18\x01\"\x06r\x04\x10\x01\x18?R\x05adopt\"A\n" +
 	"\x14RetryClusterResponse\x12)\n" +
 	"\x05items\x18\x01 \x03(\v2\x13.cloud.v1.RetryItemR\x05items\"\x95\x01\n" +
 	"\tRetryItem\x12\x12\n" +
@@ -346,12 +375,14 @@ const file_cloud_v1_cluster_retry_proto_rawDesc = "" +
 	"\x1bRETRY_ITEM_KIND_UNSPECIFIED\x10\x00\x12&\n" +
 	"\"RETRY_ITEM_KIND_PLATFORM_COMPONENT\x10\x01\x12$\n" +
 	" RETRY_ITEM_KIND_TENANT_COMPONENT\x10\x02\x12\x1b\n" +
-	"\x17RETRY_ITEM_KIND_UPGRADE\x10\x03*s\n" +
+	"\x17RETRY_ITEM_KIND_UPGRADE\x10\x03*\xa5\x01\n" +
 	"\vRetryAction\x12\x1c\n" +
 	"\x18RETRY_ACTION_UNSPECIFIED\x10\x00\x12\x16\n" +
 	"\x12RETRY_ACTION_RETRY\x10\x01\x12\x14\n" +
 	"\x10RETRY_ACTION_FIX\x10\x02\x12\x18\n" +
-	"\x14RETRY_ACTION_NOTHING\x10\x03B\xa1\x01\n" +
+	"\x14RETRY_ACTION_NOTHING\x10\x03\x12\x16\n" +
+	"\x12RETRY_ACTION_ADOPT\x10\x04\x12\x18\n" +
+	"\x14RETRY_ACTION_RECHECK\x10\x05B\xa1\x01\n" +
 	"\fcom.cloud.v1B\x11ClusterRetryProtoP\x01Z=github.com/yindia/cluster-vending/pkg/gen/go/cloud/v1;cloudv1\xa2\x02\x03CXX\xaa\x02\bCloud.V1\xca\x02\bCloud\\V1\xe2\x02\x14Cloud\\V1\\GPBMetadata\xea\x02\tCloud::V1b\x06proto3"
 
 var (

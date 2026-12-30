@@ -208,6 +208,7 @@ func newResourceCmd(use, short string, verbs []verb) *cobra.Command {
 		if v.retry {
 			f.StringSliceVar(&o.RetryComponents, "component", nil, "only this component (repeat or comma-separate); default: every failed one")
 			f.BoolVar(&o.RetryUpgrade, "upgrade", false, "also retry a failed or timed-out automatic upgrade (default with no --component)")
+			f.StringSliceVar(&o.RetryAdopt, "adopt", nil, "hand this kept-off component's existing Helm release to the platform, which upgrades it to its own chart and owns it from then on (repeat or comma-separate)")
 		}
 		if v.removed {
 			f.BoolVar(&o.OnlyRemoved, "only-removed", false, "only the objects whose API version is removed at the target version")

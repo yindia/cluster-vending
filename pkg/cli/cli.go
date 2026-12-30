@@ -120,8 +120,11 @@ type Options struct {
 	Live bool
 	// RetryComponents and RetryUpgrade are --component and --upgrade of
 	// cluster retry: what to try again (neither: everything that failed).
+	// RetryAdopt is --adopt: the kept-off components whose existing Helm
+	// release the platform takes over.
 	RetryComponents []string
 	RetryUpgrade    bool
+	RetryAdopt      []string
 	// OnlyRemoved is --only-removed of cluster deprecations.
 	OnlyRemoved bool
 	// Namespace is --namespace of cluster recommendations: one namespace of

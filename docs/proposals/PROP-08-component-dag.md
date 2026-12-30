@@ -320,7 +320,7 @@ An imported cluster may already run a catalog component under the platform's
 own Helm release name and namespace, for example a Terraform install of
 Karpenter in `kube-system`. provider-helm finds a release by name, so the
 platform's Release would adopt that install and later uninstall it. Such a
-component is kept off for good. It is found before its first Release is
+component is kept off until the tenant changes it with `cluster retry`. It is found before its first Release is
 written, by reading the cluster's Helm storage, and stored with the cluster
 (docs/architecture.md, takeover). The walk treats it as provided by the
 cluster:
@@ -333,12 +333,19 @@ cluster:
   state is read from the existing release's latest revision: `deployed` is
   Ready, `failed` Failed, any other status Progressing, no release Absent, and
   an unreadable cluster Unknown. So what requires it waits until the cluster's
-  own install is deployed. With the walk off the Helm gate does not wait for it:
-  a requirement that is not in the plan orders nothing.
+  own install is deployed. With the walk off the Helm gate holds what requires
+  it the same way, with the walk's reason ("waiting for karpenter
+  (Progressing)").
 - A kept-off NodeProvisioner takes the platform pool with it. The pool is not
   applied, because its node class and NodePool rely on the platform's Karpenter
   IAM and queue. `platform-pool` stays not Ready, with the reason, and what is
   placed on it waits.
+- `cluster retry` checks a kept-off component again: one whose release is gone
+  is a platform component again in the same pass. `cluster retry --adopt
+  <name>` moves it from `keptOff` to `adopted`: from then on it is an ordinary
+  node, written by its engine over the existing release (provider-helm
+  upgrades it), removed and deleted like any other. Adopting a kept-off
+  NodeProvisioner unblocks the platform pool.
 
 ## 5. Migration
 

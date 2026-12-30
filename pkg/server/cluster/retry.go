@@ -3,6 +3,7 @@ package cluster
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -45,17 +46,18 @@ func (s *ClusterService) RetryCluster(ctx context.Context, req *cloudv1.RetryClu
 	if len(row.Rollout) == 0 || reconcilecluster.Lenient.Unmarshal(row.Rollout, rollout) != nil {
 		rollout = nil
 	}
-	items, retry, err := retryPlan(comps, rollout, haltedUpgrade(row), req.GetComponents(), req.GetUpgrade())
+	ask := retryAsk{names: req.GetComponents(), upgrade: req.GetUpgrade(), adopt: req.GetAdopt()}
+	items, retry, err := retryPlan(comps, reconcilecluster.KeptOffInstalls(row), rollout, haltedUpgrade(row), ask)
 	if err != nil {
 		return nil, err
 	}
-	if len(retry.Components) > 0 || retry.Upgrade {
+	if len(retry.Components) > 0 || retry.Upgrade || len(retry.Adopt) > 0 {
 		retry.At, retry.By = time.Now().UTC(), caller(ctx)
 		if err := s.deps.Store.Clusters().RequestRetry(ctx, row.TenantID, row.ID, retry); err != nil {
 			return nil, service.ToConnect(err)
 		}
 		s.logger().InfoContext(ctx, "cluster retry requested", "tenant_id", row.TenantID, "cluster_id", row.ID,
-			"components", retry.Components, "upgrade", retry.Upgrade, "by", retry.By)
+			"components", retry.Components, "upgrade", retry.Upgrade, "adopt", retry.Adopt, "by", retry.By)
 	}
 	return &cloudv1.RetryClusterResponse{Items: items}, nil
 }
@@ -96,22 +98,45 @@ func haltedUpgrade(row *model.Cluster) *cloudv1.ClusterUpgrade {
 	return st.GetUpgrade()
 }
 
+// retryAsk is what a RetryCluster asks for: components by name (none, no
+// upgrade and no adoption: everything), the upgrade, the kept-off
+// components to adopt.
+type retryAsk struct {
+	names   []string
+	upgrade bool
+	adopt   []string
+}
+
 // retryPlan decides what a RetryCluster does: the named components (or,
-// with none named and upgrade false, every failed one and a failed
-// upgrade), and the upgrade with upgrade true. A failed component whose
-// chart failed is tried again; one that failed before it had a chart (a
-// precondition: IRSA off, a requirement missing, not in the release) has
-// something to fix first, which its message says. The request records
-// only what is tried again. halted is the cluster's halted upgrade, nil
-// for none.
-func retryPlan(comps []retryComponent, rollout *cloudv1.ClusterRollout, halted *cloudv1.ClusterUpgrade, names []string, upgrade bool) ([]*cloudv1.RetryItem, model.Retry, error) {
-	everything := len(names) == 0 && !upgrade
+// with nothing asked, every failed one, every kept-off one and a failed
+// upgrade), the upgrade with upgrade true, and the adoptions. A failed
+// component whose chart failed is tried again; one that failed before it
+// had a chart (a precondition: IRSA off, a requirement missing, not in the
+// release) has something to fix first, which its message says. A
+// kept-off component (kept: the cluster runs its own Helm release of it)
+// is checked again, or adopted. The request records only what is acted
+// on. halted is the cluster's halted upgrade, nil for none.
+func retryPlan(comps []retryComponent, kept []reconcilecluster.KeptOffInstall, rollout *cloudv1.ClusterRollout,
+	halted *cloudv1.ClusterUpgrade, ask retryAsk) ([]*cloudv1.RetryItem, model.Retry, error) {
+	everything := len(ask.names) == 0 && !ask.upgrade && len(ask.adopt) == 0
+	keptBy := map[string]reconcilecluster.KeptOffInstall{}
+	for _, k := range kept {
+		keptBy[k.Name] = k
+	}
+	if err := checkAdopt(comps, kept, ask); err != nil {
+		return nil, model.Retry{}, err
+	}
 	byName := map[string]retryComponent{}
 	for _, c := range comps {
 		byName[c.Name] = c
 	}
 	var picked []retryComponent
-	for _, n := range names {
+	var rechecks []reconcilecluster.KeptOffInstall
+	for _, n := range ask.names {
+		if k, ok := keptBy[n]; ok {
+			rechecks = append(rechecks, k)
+			continue
+		}
 		c, ok := byName[n]
 		if !ok {
 			return nil, model.Retry{}, connect.NewError(connect.CodeNotFound, "the cluster has no component "+n)
@@ -124,8 +149,32 @@ func retryPlan(comps []retryComponent, rollout *cloudv1.ClusterRollout, halted *
 				picked = append(picked, c)
 			}
 		}
+		rechecks = kept
 	}
-	var items []*cloudv1.RetryItem
+	items, retry := componentRetries(picked)
+	for _, k := range rechecks {
+		items = append(items, &cloudv1.RetryItem{Name: k.Name, Kind: cloudv1.RetryItemKind_RETRY_ITEM_KIND_PLATFORM_COMPONENT,
+			Action: cloudv1.RetryAction_RETRY_ACTION_RECHECK, Message: reconcilecluster.RecheckMessage(k)})
+		retry.Components = append(retry.Components, k.Name)
+	}
+	for _, n := range ask.adopt {
+		items = append(items, &cloudv1.RetryItem{Name: n, Kind: cloudv1.RetryItemKind_RETRY_ITEM_KIND_PLATFORM_COMPONENT,
+			Action: cloudv1.RetryAction_RETRY_ACTION_ADOPT, Message: reconcilecluster.AdoptMessage(keptBy[n])})
+		retry.Adopt = append(retry.Adopt, n)
+	}
+	if everything || ask.upgrade {
+		if item, ok := upgradeRetry(rollout, halted, ask.upgrade); ok {
+			items = append(items, item)
+			retry.Upgrade = item.GetAction() == cloudv1.RetryAction_RETRY_ACTION_RETRY
+		}
+	}
+	return items, retry, nil
+}
+
+// componentRetries are the items of the picked components and the ones
+// tried again.
+func componentRetries(picked []retryComponent) ([]*cloudv1.RetryItem, model.Retry) {
+	items := make([]*cloudv1.RetryItem, 0, len(picked))
 	var retry model.Retry
 	for _, c := range picked {
 		item := &cloudv1.RetryItem{Name: c.Name, Kind: c.Kind}
@@ -142,13 +191,35 @@ func retryPlan(comps []retryComponent, rollout *cloudv1.ClusterRollout, halted *
 		}
 		items = append(items, item)
 	}
-	if everything || upgrade {
-		if item, ok := upgradeRetry(rollout, halted, upgrade); ok {
-			items = append(items, item)
-			retry.Upgrade = item.GetAction() == cloudv1.RetryAction_RETRY_ACTION_RETRY
-		}
+	return items, retry
+}
+
+// checkAdopt refuses an adoption of a component that is not kept off, and
+// one also named to retry.
+func checkAdopt(comps []retryComponent, kept []reconcilecluster.KeptOffInstall, ask retryAsk) error {
+	names := make([]string, 0, len(kept))
+	for _, k := range kept {
+		names = append(names, k.Name)
 	}
-	return items, retry, nil
+	list := "none"
+	if len(names) > 0 {
+		list = strings.Join(names, ", ")
+	}
+	for _, n := range ask.adopt {
+		if slices.Contains(ask.names, n) {
+			return connect.NewError(connect.CodeInvalidArgument, fmt.Sprintf("%s is both retried and adopted: name it to adopt only", n))
+		}
+		if slices.Contains(names, n) {
+			continue
+		}
+		why := "the cluster has no component " + n
+		if slices.ContainsFunc(comps, func(c retryComponent) bool { return c.Name == n }) {
+			why = n + " is installed by the platform or the tenant already"
+		}
+		return connect.NewError(connect.CodeInvalidArgument, fmt.Sprintf("cannot adopt %s: %s; only a component kept off because the "+
+			"cluster runs its own Helm release of it can be adopted (kept off on this cluster: %s)", n, why, list))
+	}
+	return nil
 }
 
 // upgradeRetry is the upgrade's item: RETRY for a failed or timed-out

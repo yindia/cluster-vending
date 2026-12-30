@@ -227,29 +227,6 @@ func TestInstallOf(t *testing.T) {
 	}
 }
 
-// The list a tenant reads: Platform components read-only and without an
-// ID, the tenant's own, by name; inputs untouched.
-func TestInstalled(t *testing.T) {
-	platform := []component.InstalledComponent{{Name: "karpenter", Version: "1.15.1", Phase: "COMPONENT_PHASE_READY", ID: "ignored"},
-		{Name: "aws-load-balancer-controller", Phase: "COMPONENT_PHASE_INSTALLING", Message: "waiting"}}
-	tenant := []component.InstalledComponent{{ID: "id-1", Name: "gpu-operator", Version: "v26.7.2"},
-		{ID: "id-2", Name: "karpenter"}}
-
-	got := component.Installed(platform, tenant)
-
-	want := []component.InstalledComponent{
-		{Name: "aws-load-balancer-controller", Phase: "COMPONENT_PHASE_INSTALLING", Message: "waiting", Management: component.Platform},
-		{ID: "id-1", Name: "gpu-operator", Version: "v26.7.2", Management: component.Tenant},
-		{Name: "karpenter", Version: "1.15.1", Phase: "COMPONENT_PHASE_READY", Management: component.Platform},
-	}
-	if !reflect.DeepEqual(got, want) {
-		t.Errorf("Installed =\n%+v\nwant\n%+v", got, want)
-	}
-	if platform[0].ID != "ignored" || tenant[0].Management != "" {
-		t.Error("the inputs were changed")
-	}
-}
-
 // The shipped pin values decode; kept here so PinValues stays usable for
 // the reconcile path.
 func TestPinValuesForPlatform(t *testing.T) {

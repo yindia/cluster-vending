@@ -15,8 +15,8 @@
 //     values schema (a JSON Schema subset, see schema.go); CheckDefinition
 //     checks a definition's own values for its Valid condition.
 //   - CheckEnable runs the twelve request checks of section 4.4 and
-//     returns one error listing every problem; CheckDisable and
-//     CheckAddons are the reverse checks of section 8.
+//     returns one error listing every problem; CheckDisable is the
+//     reverse check of section 8.
 //
 // It is pure: no Kubernetes client, no store, no contract or kind types.
 // The callers (the component handlers, the controller adopting objects

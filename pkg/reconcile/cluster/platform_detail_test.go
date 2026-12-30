@@ -216,7 +216,7 @@ func TestStuck(t *testing.T) {
 	}
 }
 
-func TestRecordToRemove(t *testing.T) {
+func TestStuckRecord(t *testing.T) {
 	old, fresh := stuckAt.Add(-11*time.Minute), stuckAt.Add(-time.Minute)
 	rec := func(revision int, status string, changed time.Time) reconcile.HelmRecord {
 		return reconcile.HelmRecord{Name: "sh.helm.release.v1.kyverno.v" + string(rune('0'+revision)), Revision: revision, Status: status, Changed: changed}
@@ -240,10 +240,10 @@ func TestRecordToRemove(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, ok := recordToRemove(tt.records, stuckAt)
+			got, ok := stuckRecord(tt.records, stuckAt, stuckAfter)
 
 			if got.Name != tt.want || ok != (tt.want != "") {
-				t.Fatalf("recordToRemove = %q, %v; want %q", got.Name, ok, tt.want)
+				t.Fatalf("stuckRecord = %q, %v; want %q", got.Name, ok, tt.want)
 			}
 		})
 	}

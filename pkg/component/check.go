@@ -290,26 +290,6 @@ func CheckDisable(name string, enabled []Definition) error {
 		name, strings.Join(needed, ", "), strings.Join(needed, ", "))
 }
 
-// CheckAddons refuses add-ons in a cluster's spec.aws.addons that an
-// enabled component conflicts with (the reverse of check 8, for
-// UpdateCluster); enabled are the definitions of the cluster's enabled
-// components.
-func CheckAddons(addons []string, enabled []Definition) error {
-	var msgs []string
-	for _, d := range enabled {
-		for _, a := range d.ConflictsWithAddons {
-			if slices.Contains(addons, a) {
-				msgs = append(msgs, fmt.Sprintf("the %s add-on conflicts with component %s; disable the component first", a, d.Name))
-			}
-		}
-	}
-	if len(msgs) == 0 {
-		return nil
-	}
-	slices.Sort(msgs)
-	return fault.New(fault.FailedPrecondition, strings.Join(msgs, "; "))
-}
-
 // platformProvides reports whether name is a Platform component of the
 // catalog: installed with every cluster, so a tenant never enables it.
 func platformProvides(name string, catalog []Definition) bool {

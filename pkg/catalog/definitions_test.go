@@ -179,7 +179,8 @@ func TestKyvernoShipsEnabled(t *testing.T) {
 	}
 }
 
-// Istio is one bundle of five internal members, installed in this order.
+// Istio is one bundle of five internal members, installed with the
+// platform in this order.
 func TestIstioBundle(t *testing.T) {
 	defs := catalogDefinitions(t)
 	var istio component.Definition
@@ -188,13 +189,19 @@ func TestIstioBundle(t *testing.T) {
 			istio = d
 		}
 	}
-	order, err := component.BundleOrder(istio, defs)
+	installed, err := component.PlatformComponents(defs)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var order []string
+	for _, d := range installed {
+		if slices.Contains(istio.Includes, d.Name) {
+			order = append(order, d.Name)
+		}
+	}
 	want := []string{"istio-base", "istiod", "istio-cni", "istio-ingress-gateway", "ztunnel"}
 	if !slices.Equal(order, want) {
-		t.Errorf("bundle order = %v, want %v", order, want)
+		t.Errorf("bundle members install as %v, want %v", order, want)
 	}
 	if !istio.IsPlatform() || istio.HasInstall {
 		t.Errorf("istio = %+v, want a Platform bundle without an install", istio)

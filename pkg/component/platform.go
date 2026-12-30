@@ -293,44 +293,6 @@ func planIAM(base crossplaneaws.ComponentIAMPlan, e PlatformEntry, vars Vars) (*
 	return &p, nil
 }
 
-// InstalledComponent is one component on a cluster as a tenant sees it in
-// the list of installed components.
-type InstalledComponent struct {
-	// ID is the Component's ID; empty for a Platform component, which has
-	// no Component object.
-	ID string
-	// Name is the catalog name; Version what runs or is being installed.
-	Name, Version string
-	// Phase and Message are the contract's (ComponentPhase name).
-	Phase, Message string
-	// Management says who controls it: a Platform entry is read-only.
-	Management Management
-}
-
-// Installed is what is installed on a cluster, for the list a tenant
-// reads: the Platform components the cluster reports
-// (ClusterStatus.platform_components), read-only, and the tenant's own
-// components, by name. A tenant component with a Platform component's name
-// cannot exist (CheckTenantAccess) and is left out. No input is changed.
-func Installed(platform, tenant []InstalledComponent) []InstalledComponent {
-	out := make([]InstalledComponent, 0, len(platform)+len(tenant))
-	names := map[string]bool{}
-	for _, c := range platform {
-		c.ID, c.Management = "", Platform
-		names[c.Name] = true
-		out = append(out, c)
-	}
-	for _, c := range tenant {
-		if names[c.Name] {
-			continue
-		}
-		c.Management = Tenant
-		out = append(out, c)
-	}
-	slices.SortStableFunc(out, func(a, b InstalledComponent) int { return strings.Compare(a.Name, b.Name) })
-	return out
-}
-
 // MissingCompanions are the companions of e the release does not pin.
 func MissingCompanions(e PlatformEntry, pins map[string]Pin) []string {
 	var out []string

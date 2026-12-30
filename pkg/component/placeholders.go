@@ -81,9 +81,6 @@ var placeholderNames = []string{
 	VarKarpenterNodeRoleName, VarKarpenterNodeRoleARN, VarKarpenterInterruptionQueue,
 }
 
-// PlaceholderNames is every placeholder name, in a fixed order.
-func PlaceholderNames() []string { return slices.Clone(placeholderNames) }
-
 // ErrNotReady is what Expand returns, wrapped, when a placeholder is
 // known but has no value yet (the cluster's endpoint before it is up, the
 // role before it exists): the caller waits and tries again, it never

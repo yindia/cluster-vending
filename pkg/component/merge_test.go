@@ -115,13 +115,6 @@ func TestLockedPathsTouched(t *testing.T) {
 	}
 }
 
-func TestLeafPaths(t *testing.T) {
-	got := LeafPaths(parse(t, `{"a":{"b":1,"c":[1]},"d":null,"e":{}}`))
-	if want := []string{"a.b", "a.c", "d", "e"}; !reflect.DeepEqual(got, want) {
-		t.Errorf("LeafPaths = %v, want %v", got, want)
-	}
-}
-
 func TestParseValues(t *testing.T) {
 	for _, tt := range []struct {
 		name, raw, wantErr string

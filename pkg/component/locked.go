@@ -6,16 +6,6 @@ import (
 	"strings"
 )
 
-// LeafPaths are the dotted paths of values' leaves: every value that is not
-// a non-empty map (scalars, lists, null and {}). Sorted. The leaf paths of
-// a definition's platformValues are the paths locked for tenants.
-func LeafPaths(values Values) []string {
-	var out []string
-	walkLeaves(values, nil, func(path []string) { out = append(out, joinPath(path)) })
-	sort.Strings(out)
-	return out
-}
-
 func walkLeaves(values Values, prefix []string, leaf func([]string)) {
 	for key, value := range values {
 		path := append(slices.Clone(prefix), key)

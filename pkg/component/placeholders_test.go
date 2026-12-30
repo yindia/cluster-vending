@@ -55,7 +55,7 @@ func TestVarsFor(t *testing.T) {
 		VarKarpenterNodeRoleARN:       "arn:aws:iam::444455556666:role/prod-1a2b-karpenter-node",
 		VarKarpenterInterruptionQueue: "prod-1a2b-karpenter",
 	}
-	for _, name := range PlaceholderNames() {
+	for _, name := range placeholderNames {
 		if v[name] != want[name] {
 			t.Errorf("%s = %q, want %q", name, v[name], want[name])
 		}

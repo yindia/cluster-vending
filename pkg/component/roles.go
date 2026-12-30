@@ -83,12 +83,6 @@ func WithRole(defs []Definition, role Role, provider string) []Definition {
 	return out
 }
 
-// NodeProvisioner is the NodeProvisioner of defs on provider ("" for any);
-// false when there is none.
-func NodeProvisioner(defs []Definition, provider string) (Definition, bool) {
-	return first(WithRole(defs, RoleNodeProvisioner, provider))
-}
-
 // RoleName is the name of role's definition in defs on provider, or the
 // shipped one's when defs has none (a catalog that cannot be read, or one
 // whose definition is gone while a cluster still has what it installed).

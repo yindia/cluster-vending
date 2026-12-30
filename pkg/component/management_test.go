@@ -193,38 +193,6 @@ func TestCheckCatalog(t *testing.T) {
 	}
 }
 
-func TestBundleOrder(t *testing.T) {
-	catalog := mesh()
-	got, err := BundleOrder(named(catalog, "istio"), catalog)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := []string{"base", "crds", "istiod", "gateway"}; !slices.Equal(got, want) {
-		t.Errorf("order = %v, want %v", got, want)
-	}
-	tests := []struct {
-		name   string
-		bundle Definition
-		defs   []Definition
-		want   string
-	}{
-		{"not a bundle", named(catalog, "lb"), catalog, "is not a bundle"},
-		{"unknown member", Definition{Name: "b", Includes: []string{"ghost"}}, catalog, "does not have"},
-		{"member not internal", Definition{Name: "b", Includes: []string{"lb"}}, catalog, "is not internal"},
-		{"nested", Definition{Name: "b", Includes: []string{"istio"}}, catalog, "bundles do not nest"},
-		{"cycle", Definition{Name: "b", Includes: []string{"x", "y"}}, []Definition{
-			{Name: "x", Internal: true, Requires: []string{"y"}}, {Name: "y", Internal: true, Requires: []string{"x"}}}, "cycle"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := BundleOrder(tt.bundle, tt.defs)
-			if err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Errorf("err = %v, want %q", err, tt.want)
-			}
-		})
-	}
-}
-
 // What the platform installs with a cluster: Platform definitions with a
 // chart, bundles expanded to their members, in requires order.
 func TestPlatformComponents(t *testing.T) {

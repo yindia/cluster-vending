@@ -53,7 +53,7 @@ func TestRetryRemovesAFreshStuckRevision(t *testing.T) {
 		{Name: "sh.helm.release.v1.kyverno.v2", Revision: 2, Status: "pending-upgrade", Changed: at.Add(-time.Minute)},
 	}
 
-	if _, ok := recordToRemove(records, at); ok {
+	if _, ok := stuckRecord(records, at, stuckAfter); ok {
 		t.Fatal("the automatic recovery removed a revision younger than stuckAfter")
 	}
 	got, ok := stuckRecord(records, at, 0)

@@ -168,46 +168,6 @@ func orderEntries(defs []Definition) []release.Definition {
 	return out
 }
 
-// BundleOrder is the order in which the members of bundle d are installed
-// (and upgraded; removal is the reverse): every member after the members
-// it requires, then by name. Requirements outside the bundle (a Platform
-// component) do not order the members. An error when d is no bundle, a
-// member is unknown, is a bundle itself or is not internal, or the
-// members require each other in a cycle.
-func BundleOrder(d Definition, defs []Definition) ([]string, error) {
-	if !d.IsBundle() {
-		return nil, fmt.Errorf("component %s is not a bundle", d.Name)
-	}
-	byName := make(map[string]Definition, len(defs))
-	for _, x := range defs {
-		byName[x.Name] = x
-	}
-	entries := make([]release.Definition, 0, len(d.Includes))
-	for _, name := range d.Includes {
-		m, ok := byName[name]
-		switch {
-		case !ok:
-			return nil, fmt.Errorf("bundle %s includes %s, which the catalog does not have", d.Name, name)
-		case m.IsBundle():
-			return nil, fmt.Errorf("bundle %s includes %s, which is a bundle; bundles do not nest", d.Name, name)
-		case !m.Internal:
-			return nil, fmt.Errorf("bundle %s includes %s, which is not internal", d.Name, name)
-		}
-		var requires []string
-		for _, r := range m.Requires {
-			if slices.Contains(d.Includes, r) {
-				requires = append(requires, r)
-			}
-		}
-		entries = append(entries, release.Definition{Name: name, Requires: requires})
-	}
-	order, err := release.UpgradeOrder(entries)
-	if err != nil {
-		return nil, fmt.Errorf("bundle %s: %w", d.Name, err)
-	}
-	return order, nil
-}
-
 // Off are the definitions that are not in use, by name, each with why:
 // "disabled" for one the platform team switched off (Disabled), "being
 // deleted" for one whose delete was asked for (Deleting), and for

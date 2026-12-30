@@ -212,16 +212,3 @@ func TestCheckDisable(t *testing.T) {
 		})
 	}
 }
-
-// Adding the add-on a component conflicts with is refused too (the
-// reverse of check 8, for UpdateCluster).
-func TestCheckAddons(t *testing.T) {
-	d := defs()
-	if err := CheckAddons([]string{"vpc-cni", "cert-manager"}, []Definition{d["cert-manager"]}); err == nil ||
-		!strings.Contains(err.Error(), "the cert-manager add-on conflicts with component cert-manager") {
-		t.Errorf("CheckAddons = %v, want the conflict", err)
-	}
-	if err := CheckAddons([]string{"vpc-cni", "cert-manager"}, []Definition{d["karpenter"]}); err != nil {
-		t.Errorf("CheckAddons without a conflicting component = %v", err)
-	}
-}

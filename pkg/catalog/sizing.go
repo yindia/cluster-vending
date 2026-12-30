@@ -68,12 +68,6 @@ var instanceShapes = map[string]Shape{
 	"m7i.8xlarge": {VCPU: 32, MemMiB: 131072, MaxPods: 234},
 }
 
-// InstanceShape is the size of an instance type the sizing rule knows.
-func InstanceShape(instanceType string) (Shape, bool) {
-	s, ok := instanceShapes[instanceType]
-	return s, ok
-}
-
 // vmMemoryOverheadPercent is the memory the OS and hypervisor take before
 // the kubelet sees it (Karpenter's default assumption, 7.5%).
 const vmMemoryOverheadPercent = 0.075
@@ -150,9 +144,6 @@ var (
 		{"ebs-csi-node", 1, Usage{30, 120, 1}},
 	}
 )
-
-// AddonDaemonSetsPerNode are the add-on DaemonSets: what each node adds.
-func AddonDaemonSetsPerNode() []SizingLine { return slices.Clone(addonDaemonSetsPer) }
 
 // SizingTable is every request the enabled platform components (defs, with
 // what is off left out) and the add-ons place on the system group, for a

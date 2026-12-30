@@ -82,18 +82,6 @@ func stuck(d *releaseDetail, at time.Time) bool {
 	return stuckBy(d.HelmState, d.LastError)
 }
 
-// recordToRemove picks the Helm record whose removal lets the release be
-// installed again: the newest revision, and only when it is in a stuck
-// state. Removing it makes the revision before it the newest again (a
-// deployed one after a stuck upgrade or rollback, none after a stuck
-// first install or uninstall, so the chart is installed anew). A deployed,
-// superseded or failed revision is never removed, and neither is a
-// revision Helm wrote less than stuckAfter ago: that is an operation
-// still running (provider-helm retrying an install), not a stuck one.
-func recordToRemove(records []reconcile.HelmRecord, at time.Time) (reconcile.HelmRecord, bool) {
-	return stuckRecord(records, at, stuckAfter)
-}
-
 // lastDeployed is the revision a stuck one is rolled back to: the newest
 // revision before it that Helm deployed (deployed, or superseded by a later
 // one); 0 when there is none (a first install that never finished).
@@ -107,8 +95,16 @@ func lastDeployed(records []reconcile.HelmRecord, stuck int) int {
 	return best
 }
 
-// stuckRecord is recordToRemove for a revision at least minAge old: a
-// retry a person asked for (cluster retry) takes it at once (0).
+// stuckRecord picks the Helm record whose removal lets the release be
+// installed again: the newest revision, and only when it is in a stuck
+// state. Removing it makes the revision before it the newest again (a
+// deployed one after a stuck upgrade or rollback, none after a stuck
+// first install or uninstall, so the chart is installed anew). A deployed,
+// superseded or failed revision is never removed, and neither is a
+// revision Helm wrote less than minAge ago: that is an operation still
+// running (provider-helm retrying an install), not a stuck one. The
+// automatic recovery passes stuckAfter; a retry a person asked for
+// (cluster retry) takes it at once (0).
 func stuckRecord(records []reconcile.HelmRecord, at time.Time, minAge time.Duration) (reconcile.HelmRecord, bool) {
 	var newest reconcile.HelmRecord
 	for _, r := range records {

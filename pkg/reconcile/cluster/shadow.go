@@ -6,6 +6,7 @@ import (
 	"time"
 
 	awseks "github.com/upbound/provider-aws/v2/apis/namespaced/eks/v1beta1"
+	awsiam "github.com/upbound/provider-aws/v2/apis/namespaced/iam/v1beta1"
 
 	"github.com/yindia/cluster-vending/pkg/component"
 	contract "github.com/yindia/cluster-vending/pkg/component/backend"
@@ -28,7 +29,10 @@ type shadowPass struct {
 	in         component.PlatformInput
 	plan       crossplaneaws.PlatformPlan
 	components []*cloudv1.PlatformComponent
-	gate       *helmGate
+	// views are the cluster's component objects as this pass observed
+	// them: what the gate reads IAM failures from.
+	views []*cloudv1.ManagedResource
+	gate  *helmGate
 }
 
 // shadowWalk, with --component-walk=shadow, plans the component walk over
@@ -64,6 +68,11 @@ func (s *Reconciler) shadowWalk(ctx context.Context, p shadowPass) {
 
 // shadowReport plans the walk and compares it with the pass.
 func (s *Reconciler) shadowReport(ctx context.Context, p shadowPass) (shadowReport, error) {
+	plan, err := withOIDCProviderARN(p.plan, s.oidcProviderARN(ctx, p.plan))
+	if err != nil {
+		return shadowReport{}, err
+	}
+	p.plan = plan
 	set, err := comparableSet(p.in.Entries, p.plan, func() ([]component.Definition, error) {
 		defs, err := s.deps.Platform.Definitions(ctx)
 		if err != nil {
@@ -89,7 +98,8 @@ func (s *Reconciler) shadowReport(ctx context.Context, p shadowPass) (shadowRepo
 		return shadowReport{}, err
 	}
 	report := compareShadow(shadowCompare{graph: graph, result: res, external: external, components: p.components,
-		written: p.gate.writtenComponents(), rolloutJudged: target.Workload != nil})
+		written: p.gate.writtenComponents(), rolloutJudged: target.Workload != nil,
+		iamFailures: iamFailures(p.plan, set.desired, p.views), attachmentsReady: attachmentsReady(p.plan, p.views)})
 	report.notComparable = set.notComparable
 	return report, nil
 }
@@ -215,6 +225,45 @@ func (g *helmGate) writtenComponents() map[string]bool {
 		if it, ok := g.items[n]; ok {
 			out[it.component] = true
 		}
+	}
+	return out
+}
+
+// iamFailures are, for each planned component whose cloud resources node
+// is in desired, what the gate reads of its IAM: componentIAMFailure.
+func iamFailures(plan crossplaneaws.PlatformPlan, desired map[string]contract.Component,
+	views []*cloudv1.ManagedResource) map[string]string {
+	out := map[string]string{}
+	for _, c := range plan.Components {
+		if _, ok := desired[component.CloudResourcesNode(c.Name)]; ok {
+			out[c.Name] = componentIAMFailure(c, views)
+		}
+	}
+	return out
+}
+
+// attachmentsReady are the components of plan with IAM whose role policy
+// attachments the views all have Ready: the gate's wait for its charts.
+func attachmentsReady(plan crossplaneaws.PlatformPlan, views []*cloudv1.ManagedResource) map[string]bool {
+	ready := map[string]bool{}
+	for _, v := range views {
+		if v.GetKind() == awsiam.RolePolicyAttachment_Kind && v.GetState() == cloudv1.ManagedResourceState_MANAGED_RESOURCE_STATE_READY {
+			ready[v.GetName()] = true
+		}
+	}
+	out := map[string]bool{}
+	for _, c := range plan.Components {
+		if c.IAM == nil {
+			continue
+		}
+		all, some := true, false
+		for _, obj := range crossplaneaws.ComponentIAMResources(*c.IAM) {
+			if _, ok := obj.(*awsiam.RolePolicyAttachment); ok {
+				some = true
+				all = all && ready[obj.GetName()]
+			}
+		}
+		out[c.Name] = some && all
 	}
 	return out
 }

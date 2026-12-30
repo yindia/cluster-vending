@@ -9,17 +9,21 @@ import (
 )
 
 // NewFactory is the component factory of this build: the crossplane-helm
-// engine for the helm kind, and for each kind whose engine is not built yet
+// engine for the helm kind, the crossplane engine (Managed) for the
+// crossplane kind, and for each kind whose engine is not built yet
 // (PROP-08 steps 5 and 6) an Unavailable one under its default engine's
 // name, so the factory can be built (contract.NewFactory wants an engine
-// for every kind) while only Helm components are walked.
+// for every kind) while only those components are walked.
 func NewFactory(deps contract.Deps) (*contract.Factory, error) {
 	r := contract.NewRegistry()
 	if err := Register(r); err != nil {
 		return nil, err
 	}
+	if err := RegisterManaged(r); err != nil {
+		return nil, err
+	}
 	for _, kind := range contract.Kinds() {
-		if kind == contract.KindHelm {
+		if kind == contract.KindHelm || kind == contract.KindCrossplane {
 			continue
 		}
 		unavailable := Unavailable{Kind: kind}

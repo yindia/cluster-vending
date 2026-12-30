@@ -247,8 +247,18 @@ call; engines sit next to the code they wrap):
 - **What moves into engines, unchanged**: provider-helm rendering, CRD charts, companions,
   stuck-release recovery (`crossplane-helm`); the `eks.Addon` rendering, pod identity and hooks
   (`addon`); the `NodePool` apply (`apply`). The walker knows none of it.
-- **`cloudResources`** (a component's IAM role) stays a definition field that its engine creates
-  before the component and removes after it, as today.
+- **`cloudResources`** (a component's IAM role) stays a definition field, and is its own node:
+  `component.Graph` adds `<name>/cloud-resources` for every non-bundle definition with an IAM role.
+  That node requires only `cluster` (an IRSA role trusts the cluster's OIDC provider, a pod identity
+  association names the cluster), and the definition requires it, so the role is made while the
+  charts still wait for their nodes and the charts wait for the role, as today. It is a `crossplane`
+  component (`crossplanebackend.FromIAMPlan`): `Objects` are `ComponentIAMResources` in creation
+  order (policy, role, attachments, associations, Usages), deleted in reverse. The `crossplane`
+  engine is generic over managed objects: it creates each once the one before is Ready and reads
+  the component's state from theirs. `Owns` (every kind the IAM can render, in either access mode)
+  and `Selector` (the component's labels, which every object carries) let it delete an object the
+  plan dropped. An IRSA plan is refused until the OIDC provider's ARN is known, rather than rendered
+  without its role.
 - **Concurrency comes from the graph.** The walker hands engines every node of the step, which
   replaces the Helm gate's "one Helm operation per cluster" check.
 
@@ -320,6 +330,15 @@ come first and the controller last.
    (`component.PlanPlatform`, `PlanTenant`) reads component edges and would leave a component out
    whenever Karpenter is (a cluster without IRSA). It comes with the switch, or `platform-pool`
    requires the NodeProvisioner in the graph.
+
+   **4a, built:** `--component-walk=shadow` plans the walk next to the gate, writes nothing and
+   logs where the two differ. **4c:** the shadow walks each component's cloud resources node too.
+   A component whose plan has no IAM while its definition asks for a role (or the reverse), or whose
+   IRSA plan has no OIDC provider ARN, is not comparable, with what requires it. The gate's reading
+   of the node is `componentIAMFailure` (Failed or not) and its order the chart, held until the
+   attachments are Ready: a chart written while the node is not Ready is an order disagreement, a
+   Failed read by one side only a state one. Until the `crossplane` engine is registered the node is
+   Unknown ("no engine"), which is by design, not a disagreement.
 
    Then the walk replaces the gate: `helm_gate.go` ordering, `platform_pool_gate.go`, the phase
    inference and `sequence` go.

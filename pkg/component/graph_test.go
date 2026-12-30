@@ -78,3 +78,48 @@ func TestSplitRequires(t *testing.T) {
 		t.Error("IsInfrastructure")
 	}
 }
+
+// A definition's cloud resources are a node of their own that the
+// definition requires; they need only the cluster, so a role is made while
+// the charts still wait for the pool, and removed after them.
+func TestGraphHasCloudResourcesNodes(t *testing.T) {
+	role := CloudResources{IAMRole: &IAMRole{Access: IRSA}}
+	defs := []Definition{
+		{Name: "karpenter", RequiresInfrastructure: []string{SystemNodes}, CloudResources: role},
+		{Name: "lb", RequiresInfrastructure: []string{PlatformPool}, CloudResources: role},
+		{Name: "plain", RequiresInfrastructure: []string{SystemNodes}},
+		{Name: "bundle", Includes: []string{"lb"}, CloudResources: role},
+	}
+
+	g, err := Graph(defs, Infrastructure()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cloud := CloudResourcesNode("lb")
+	if !slices.Equal(g.Requires(cloud), []string{ClusterNode}) {
+		t.Errorf("%s requires %v", cloud, g.Requires(cloud))
+	}
+	if !slices.Contains(g.Requires("lb"), cloud) {
+		t.Errorf("lb requires %v, want its cloud resources", g.Requires("lb"))
+	}
+	if g.Has(CloudResourcesNode("plain")) || g.Has(CloudResourcesNode("bundle")) {
+		t.Error("a node for a definition without cloud resources, or for a bundle")
+	}
+	s := g.Install(map[string]dag.State{ClusterNode: dag.Ready, SystemNodes: dag.Ready, PlatformPool: dag.Progressing,
+		"karpenter": dag.Absent, CloudResourcesNode("karpenter"): dag.Absent, "lb": dag.Absent, cloud: dag.Absent, "plain": dag.Absent})
+	if !slices.Equal(s.Create, []string{CloudResourcesNode("karpenter"), cloud, "plain"}) {
+		t.Errorf("create %v: the roles go first, lb's while the pool is not Ready", s.Create)
+	}
+	u := g.Uninstall(map[string]dag.State{"karpenter": dag.Absent, CloudResourcesNode("karpenter"): dag.Ready,
+		"lb": dag.Ready, cloud: dag.Ready, "plain": dag.Absent})
+	if !slices.Equal(u.Delete, []string{CloudResourcesNode("karpenter"), "lb"}) || !slices.Contains(u.Waiting, cloud) {
+		t.Errorf("delete %v, waiting %v: lb's role goes after lb", u.Delete, u.Waiting)
+	}
+	if owner, ok := CloudResourcesOwner(cloud); !ok || owner != "lb" {
+		t.Errorf("owner of %s = %q, %v", cloud, owner, ok)
+	}
+	if _, ok := CloudResourcesOwner("lb"); ok {
+		t.Error("lb is no cloud resources node")
+	}
+}

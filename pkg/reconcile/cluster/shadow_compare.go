@@ -45,7 +45,15 @@ func comparableSet(entries []component.PlatformEntry, plan crossplaneaws.Platfor
 			why[p.Name] = strings.TrimPrefix(err.Error(), "component "+p.Name+": ")
 			continue
 		}
+		cloud, ok, reason := cloudResourcesOf(byName[p.Name], p)
+		if reason != "" {
+			why[p.Name] = reason
+			continue
+		}
 		set.desired[p.Name] = c
+		if ok {
+			set.desired[cloud.Name] = cloud
+		}
 	}
 	bundles, err := shadowBundles(set.desired, byName, catalog)
 	if err != nil {
@@ -54,12 +62,13 @@ func comparableSet(entries []component.PlatformEntry, plan crossplaneaws.Platfor
 	for changed := true; changed; {
 		changed = false
 		included := includedBundles(set.desired, bundles)
-		for _, name := range slices.Sorted(maps.Keys(set.desired)) {
+		for _, name := range componentNames(set.desired) {
 			for _, r := range byName[name].Requires {
 				if _, ok := set.desired[r]; ok || included[r] {
 					continue
 				}
 				delete(set.desired, name)
+				delete(set.desired, component.CloudResourcesNode(name))
 				why[name] = requiresWhy(r, why, bundles)
 				changed = true
 				break
@@ -67,7 +76,7 @@ func comparableSet(entries []component.PlatformEntry, plan crossplaneaws.Platfor
 		}
 	}
 	included := includedBundles(set.desired, bundles)
-	for _, name := range slices.Sorted(maps.Keys(set.desired)) {
+	for _, name := range componentNames(set.desired) {
 		set.defs = append(set.defs, byName[name])
 	}
 	for _, name := range slices.Sorted(maps.Keys(included)) {
@@ -77,6 +86,43 @@ func comparableSet(entries []component.PlatformEntry, plan crossplaneaws.Platfor
 		set.notComparable = append(set.notComparable, name+": "+why[name])
 	}
 	return set, nil
+}
+
+// cloudResourcesOf is the cloud resources node of a planned component
+// (PROP-08 step 4c): ok when its definition asks for an IAM role and the
+// plan has it. reason says why the component is not comparable: the
+// graph gives it the node exactly when its definition asks for a role, so
+// a plan without the role (or with one the definition does not ask for)
+// would leave a node nothing desires, and one FromIAMPlan refuses (an IRSA
+// role before its OIDC provider's ARN is known) cannot be walked.
+func cloudResourcesOf(def component.Definition, p crossplaneaws.PlatformComponentPlan) (c contract.Component, ok bool, reason string) {
+	asks := def.CloudResources.IAMRole != nil && !def.IsBundle()
+	switch {
+	case asks && p.IAM == nil:
+		return c, false, "its definition asks for an IAM role, which its plan has not"
+	case !asks && p.IAM != nil:
+		return c, false, "its plan has an IAM role, which its definition does not ask for"
+	case !asks:
+		return c, false, ""
+	}
+	c, err := crossplanebackend.FromIAMPlan(*p.IAM)
+	if err != nil {
+		node := component.CloudResourcesNode(p.Name)
+		return c, false, "its cloud resources: " + strings.TrimPrefix(err.Error(), "component "+node+": ")
+	}
+	return c, true, ""
+}
+
+// componentNames are desired's names but its cloud resources nodes,
+// sorted.
+func componentNames(desired map[string]contract.Component) []string {
+	var out []string
+	for _, name := range slices.Sorted(maps.Keys(desired)) {
+		if _, cloud := component.CloudResourcesOwner(name); !cloud {
+			out = append(out, name)
+		}
+	}
+	return out
 }
 
 // requiresWhy says why a component that requires r is left out.
@@ -148,6 +194,14 @@ type shadowCompare struct {
 	// rolloutJudged: the walk's target has a workload client, so a
 	// deployed chart is Ready only once its workloads are.
 	rolloutJudged bool
+	// iamFailures are, for each component with a cloud resources node,
+	// what the gate reads of its IAM (componentIAMFailure): "" while
+	// nothing failed.
+	iamFailures map[string]string
+	// attachmentsReady are the components whose IAM role attachments are
+	// all Ready: what the gate holds a component's charts for (PlatformSet),
+	// where the walk waits for every object of its cloud resources node.
+	attachmentsReady map[string]bool
 }
 
 // shadowReport is where the gate and the walk differ, each "component:
@@ -188,12 +242,23 @@ func compareShadow(c shadowCompare) shadowReport {
 		if !ok || c.graph.External(name) || c.graph.Bundle(name) {
 			continue
 		}
+		if owner, cloud := component.CloudResourcesOwner(name); cloud {
+			// No PlatformComponent phase: the gate's judgement is
+			// componentIAMFailure, and its order the owner's chart.
+			r.compareCloud(c, name, owner, st)
+			continue
+		}
 		pc := phases[name]
 		r.compareState(c, name, st, pc)
 		switch {
 		case c.written[name]:
 			if below := c.notReadyBelow(name); below != "" {
 				r.order = append(r.order, fmt.Sprintf("%s: written while %s", name, below))
+			} else if cloud := c.attachedBelow(name); cloud != "" {
+				r.byDesign = append(r.byDesign, fmt.Sprintf("%s: written while %s is %s (the gate waits for the role's attachments only, the walk for every object)",
+					name, cloud, c.state(cloud)))
+			} else if cloud := c.unjudgedBelow(name); cloud != "" {
+				r.byDesign = append(r.byDesign, fmt.Sprintf("%s: written while %s is not judged (%s)", name, cloud, noEngineWhy))
 			}
 		case acts[name] != "":
 			r.compareHeld(c, name, acts[name], pc, phases)
@@ -235,11 +300,83 @@ func (r *shadowReport) compareHeld(c shadowCompare, name, act string, pc *cloudv
 	}
 }
 
+// noEngine is in the reason of a node whose kind has no engine in this
+// build (crossplanebackend.Unavailable): until the crossplane engine is
+// registered, a cloud resources node is Unknown and its component waits.
+const noEngine = "no engine for "
+
+// noEngineWhy is said of a node not judged for want of an engine.
+const noEngineWhy = "no crossplane engine in this build yet"
+
+// unjudged reports whether the walk could not judge st for want of an
+// engine of its kind.
+func unjudged(st contract.Status) bool {
+	return st.State == dag.Unknown && strings.Contains(st.Reason, noEngine)
+}
+
+// compareCloud compares a cloud resources node with the gate's reading of
+// the same IAM: a failure componentIAMFailure reports is the gate's
+// Failed. Whether the gate kept the owner's chart until the node was Ready
+// is the owner's order check (it requires the node).
+func (r *shadowReport) compareCloud(c shadowCompare, name, owner string, st contract.Status) {
+	if unjudged(st) {
+		r.byDesign = append(r.byDesign, fmt.Sprintf("%s: not judged (%s)", name, noEngineWhy))
+		return
+	}
+	failure := c.iamFailures[owner]
+	if (failure != "") == (st.State == dag.Failed) {
+		return
+	}
+	gate := "not failed"
+	if failure != "" {
+		gate = "FAILED (" + failure + ")"
+	}
+	r.state = append(r.state, fmt.Sprintf("%s: gate %s, walk %s", name, gate, stateText(st)))
+}
+
+// unjudgedBelow is the first node name requires, directly or not, that
+// the walk could not judge for want of an engine; "" when none.
+func (c shadowCompare) unjudgedBelow(name string) string {
+	for _, b := range c.below(name) {
+		if st, ok := c.result.Statuses[b]; ok && !c.graph.External(b) && unjudged(st) {
+			return b
+		}
+	}
+	return ""
+}
+
+// attached reports whether b is a cloud resources node the walk does not
+// see Ready (and not Failed) while the gate's wait is over: its owner's
+// role attachments are all Ready.
+func (c shadowCompare) attached(b string) bool {
+	owner, cloud := component.CloudResourcesOwner(b)
+	st := c.state(b)
+	return cloud && st != dag.Ready && st != dag.Failed && c.attachmentsReady[owner]
+}
+
+// attachedBelow is the first node name requires that is attached; "" for
+// none.
+func (c shadowCompare) attachedBelow(name string) string {
+	for _, b := range c.below(name) {
+		if c.attached(b) {
+			return b
+		}
+	}
+	return ""
+}
+
 // notReadyBelow is "r is State" for the first node name requires,
-// directly or not, that is not Ready; "" when all are.
+// directly or not, that is not Ready; "" when all are. A node the walk
+// could not judge for want of an engine is left to unjudgedBelow.
 func (c shadowCompare) notReadyBelow(name string) string {
 	for _, b := range c.below(name) {
 		if c.graph.Bundle(b) {
+			continue
+		}
+		if st, ok := c.result.Statuses[b]; ok && !c.graph.External(b) && unjudged(st) {
+			continue
+		}
+		if c.attached(b) {
 			continue
 		}
 		if st := c.state(b); st != dag.Ready {

@@ -3,6 +3,9 @@ package cluster
 import (
 	"errors"
 	"fmt"
+	awsiam "github.com/upbound/provider-aws/v2/apis/namespaced/iam/v1beta1"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 
@@ -270,5 +273,225 @@ func TestPlatformPoolState(t *testing.T) {
 		if got := tt.s.platformPoolState(t.Context(), rowWith(tt.pool)); got != tt.want {
 			t.Errorf("pool %v: %s, want %s", tt.pool, got, tt.want)
 		}
+	}
+}
+
+// iamPlanOf is a planned component with an IAM role of access, its
+// definition asking for it, requiring requires.
+func iamPlanOf(name, access string, requires ...string) (component.PlatformEntry, crossplaneaws.PlatformComponentPlan) {
+	e, p := planOf(name, requires...)
+	mode := component.PodIdentity
+	if access == crossplaneaws.ComponentAccessIRSA {
+		mode = component.IRSA
+	}
+	e.CloudResources = component.CloudResources{IAMRole: &component.IAMRole{Access: mode,
+		ServiceAccounts: []component.ServiceAccount{{Namespace: name, Name: name}}, ManagedPolicyARNs: []string{"arn:aws:iam::aws:policy/X"}}}
+	p.IAM = &crossplaneaws.ComponentIAMPlan{Namespace: "ns", TenantID: "t", ClusterID: "c", ClusterPrefix: "p", Component: name,
+		Access: access, ServiceAccounts: []crossplaneaws.ServiceAccountPlan{{Namespace: name, Name: name}},
+		ManagedPolicyARNs: []string{"arn:aws:iam::aws:policy/X"}}
+	return e, p
+}
+
+// A component with IAM gets its cloud resources node in the set, and the
+// graph has it exactly then; an IRSA role without its provider's ARN, and
+// a role the definition asks for that the plan has not, are not
+// comparable, with what requires them.
+func TestComparableSetCloudResources(t *testing.T) {
+	entries, plan := []component.PlatformEntry{}, crossplaneaws.PlatformPlan{}
+	add := func(e component.PlatformEntry, p crossplaneaws.PlatformComponentPlan) {
+		entries, plan.Components = append(entries, e), append(plan.Components, p)
+	}
+	add(iamPlanOf("dns", crossplaneaws.ComponentAccessPodIdentity))
+	add(planOf("app", "dns"))
+	add(iamPlanOf("lb", crossplaneaws.ComponentAccessIRSA))
+	add(planOf("ingress", "lb"))
+	e, noIAM := iamPlanOf("csi", crossplaneaws.ComponentAccessPodIdentity)
+	noIAM.IAM = nil
+	add(e, noIAM)
+	e, extra := planOf("odd")
+	_, withIAM := iamPlanOf("odd", crossplaneaws.ComponentAccessPodIdentity)
+	extra.IAM = withIAM.IAM
+	add(e, extra)
+
+	set, err := comparableSet(entries, plan, func() ([]component.Definition, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cloud := component.CloudResourcesNode("dns")
+	if c := set.desired[cloud]; c.Kind != contract.KindCrossplane || len(c.Objects) == 0 {
+		t.Errorf("cloud node = %+v", c)
+	}
+	if got := strings.Join(slices.Sorted(maps.Keys(set.desired)), ","); got != "app,dns,dns/cloud-resources" {
+		t.Errorf("desired = %s", got)
+	}
+	g, err := component.Graph(set.defs, component.Infrastructure()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(g.Requires("dns"), cloud) || !slices.Equal(g.Requires(cloud), []string{component.ClusterNode}) {
+		t.Errorf("dns requires %v, %s requires %v", g.Requires("dns"), cloud, g.Requires(cloud))
+	}
+	for _, n := range g.Order() {
+		if _, ok := set.desired[n]; !ok && !g.External(n) {
+			t.Errorf("graph node %s is not desired", n)
+		}
+	}
+	want := "csi: its definition asks for an IAM role, which its plan has not|" +
+		"ingress: requires lb, which is not comparable|" +
+		"lb: its cloud resources: the cluster's IAM OIDC provider has no ARN yet|" +
+		"odd: its plan has an IAM role, which its definition does not ask for"
+	if got := strings.Join(set.notComparable, "|"); got != want {
+		t.Errorf("not comparable\n got %s\nwant %s", got, want)
+	}
+}
+
+// A component that requires one that is not comparable is left out with
+// its cloud resources node.
+func TestComparableSetDropsTheCloudNodeWithItsComponent(t *testing.T) {
+	e1, p1 := planOf("w")
+	p1.WaitsFor = "cluster.endpoint"
+	e2, p2 := iamPlanOf("dns", crossplaneaws.ComponentAccessPodIdentity, "w")
+	set, err := comparableSet([]component.PlatformEntry{e1, e2}, crossplaneaws.PlatformPlan{Components: []crossplaneaws.PlatformComponentPlan{p1, p2}},
+		func() ([]component.Definition, error) { return nil, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(set.desired) != 0 || len(set.defs) != 0 {
+		t.Errorf("desired %v defs %v", set.desired, set.defs)
+	}
+}
+
+// cloudGraph is dns, which asks for an IAM role, and app requiring it.
+func cloudGraph(t *testing.T) *dag.Graph {
+	t.Helper()
+	e, _ := iamPlanOf("dns", crossplaneaws.ComponentAccessPodIdentity)
+	g, err := component.Graph([]component.Definition{e.Definition, {Name: "app", Requires: []string{"dns"}}}, component.Infrastructure()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func TestCompareShadowCloudResources(t *testing.T) {
+	g := cloudGraph(t)
+	cloud := component.CloudResourcesNode("dns")
+	noEngineStatus := contract.Status{State: dag.Unknown,
+		Reason: "status: component dns/cloud-resources: no engine for crossplane components in this build yet"}
+	for _, tt := range []struct {
+		name       string
+		cloud      contract.Status
+		dns        dag.State
+		failure    string
+		attached   bool
+		components []*cloudv1.PlatformComponent
+		written    []string
+		want       string
+		disagrees  bool
+	}{
+		{name: "agree", cloud: contract.Status{State: dag.Ready}, dns: dag.Ready,
+			components: []*cloudv1.PlatformComponent{phase("dns", ready, ""), phase("app", ready, "")},
+			want:       "order=[] state=[] ahead=[] design=[]"},
+		{name: "chart written while its cloud node is not Ready", cloud: contract.Status{State: dag.Progressing}, dns: dag.Progressing,
+			components: []*cloudv1.PlatformComponent{phase("dns", installing, ""), phase("app", pending, "waiting for dns")},
+			written:    []string{"dns"},
+			want:       "order=[dns: written while dns/cloud-resources is Progressing] state=[] ahead=[] design=[]", disagrees: true},
+		{name: "written once the attachments are Ready: the walk waits for every IAM object", cloud: contract.Status{State: dag.Progressing},
+			dns: dag.Progressing, attached: true,
+			components: []*cloudv1.PlatformComponent{phase("dns", installing, ""), phase("app", pending, "waiting for dns")},
+			written:    []string{"dns"},
+			want: "order=[] state=[] ahead=[] design=[dns: written while dns/cloud-resources is Progressing " +
+				"(the gate waits for the role's attachments only, the walk for every object)]"},
+		{name: "attachments Ready do not excuse a Failed cloud node", cloud: contract.Status{State: dag.Failed, Reason: "denied"},
+			dns: dag.Progressing, attached: true, failure: "Role x: denied",
+			components: []*cloudv1.PlatformComponent{phase("dns", cloudv1.ComponentPhase_COMPONENT_PHASE_FAILED, "Role x: denied"), phase("app", pending, "")},
+			written:    []string{"dns"},
+			want:       "order=[dns: written while dns/cloud-resources is Failed] state=[] ahead=[] design=[]", disagrees: true},
+		{name: "walk Failed, gate sees no IAM failure", cloud: contract.Status{State: dag.Failed, Reason: "Role: denied"}, dns: dag.Absent,
+			components: []*cloudv1.PlatformComponent{phase("dns", pending, "waiting for attachments"), phase("app", pending, "")},
+			want:       "order=[] state=[dns/cloud-resources: gate not failed, walk Failed (Role: denied)] ahead=[] design=[]", disagrees: true},
+		{name: "gate FAILED, walk not", cloud: contract.Status{State: dag.Progressing}, dns: dag.Absent, failure: "Role x: denied",
+			components: []*cloudv1.PlatformComponent{phase("dns", cloudv1.ComponentPhase_COMPONENT_PHASE_FAILED, "Role x: denied"), phase("app", pending, "")},
+			want:       "order=[] state=[dns/cloud-resources: gate FAILED (Role x: denied), walk Progressing] ahead=[] design=[]", disagrees: true},
+		{name: "both Failed", cloud: contract.Status{State: dag.Failed, Reason: "denied"}, dns: dag.Absent, failure: "Role x: denied",
+			components: []*cloudv1.PlatformComponent{phase("dns", cloudv1.ComponentPhase_COMPONENT_PHASE_FAILED, "Role x: denied"), phase("app", pending, "")},
+			want:       "order=[] state=[] ahead=[] design=[]"},
+		{name: "no crossplane engine: not a disagreement", cloud: noEngineStatus, dns: dag.Progressing,
+			components: []*cloudv1.PlatformComponent{phase("dns", installing, ""), phase("app", pending, "waiting for dns")},
+			written:    []string{"dns"},
+			want: "order=[] state=[] ahead=[] design=[dns/cloud-resources: not judged (" + noEngineWhy + ") " +
+				"dns: written while dns/cloud-resources is not judged (" + noEngineWhy + ")]"},
+		{name: "no engine, another requirement not Ready is still an order disagreement", cloud: noEngineStatus, dns: dag.Progressing,
+			components: []*cloudv1.PlatformComponent{phase("dns", installing, ""), phase("app", installing, "")},
+			written:    []string{"app"},
+			want:       "order=[app: written while dns is Progressing] state=[] ahead=[] design=[dns/cloud-resources: not judged (" + noEngineWhy + ")]",
+			disagrees:  true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ext := infraReady()
+			res := walkPlanOver(g, ext, map[string]dag.State{"dns": tt.dns, "app": dag.Absent, cloud: tt.cloud.State})
+			res.Statuses[cloud] = tt.cloud
+			if tt.dns == dag.Ready {
+				res = walkPlanOver(g, ext, map[string]dag.State{"dns": dag.Ready, "app": dag.Ready, cloud: dag.Ready})
+			}
+			written := map[string]bool{}
+			for _, n := range tt.written {
+				written[n] = true
+			}
+			r := compareShadow(shadowCompare{graph: g, result: res, external: ext, components: tt.components,
+				written: written, iamFailures: map[string]string{"dns": tt.failure}, attachmentsReady: map[string]bool{"dns": tt.attached}})
+
+			got := fmt.Sprintf("order=%v state=%v ahead=%v design=%v", r.order, r.state, r.walkAhead, r.byDesign)
+			if got != tt.want {
+				t.Errorf("got  %s\nwant %s", got, tt.want)
+			}
+			if r.disagrees() != tt.disagrees {
+				t.Errorf("disagrees = %v", r.disagrees())
+			}
+		})
+	}
+}
+
+// The gate's IAM judgement is read only for components whose cloud node
+// is walked.
+func TestIAMFailures(t *testing.T) {
+	_, dns := iamPlanOf("dns", crossplaneaws.ComponentAccessPodIdentity)
+	_, lb := iamPlanOf("lb", crossplaneaws.ComponentAccessPodIdentity)
+	plan := crossplaneaws.PlatformPlan{Components: []crossplaneaws.PlatformComponentPlan{dns, lb}}
+	role := crossplaneaws.ComponentRoleName(*dns.IAM)
+	views := []*cloudv1.ManagedResource{{Kind: "Role", Name: role, State: cloudv1.ManagedResourceState_MANAGED_RESOURCE_STATE_FAILED, Message: "denied"}}
+	got := iamFailures(plan, map[string]contract.Component{component.CloudResourcesNode("dns"): {}}, views)
+	if len(got) != 1 || got["dns"] != "Role "+role+": denied" {
+		t.Errorf("iamFailures = %v", got)
+	}
+}
+
+// A component's attachments are Ready when every RolePolicyAttachment its
+// IAM renders is; a component without IAM, or with no attachment, is not.
+func TestAttachmentsReady(t *testing.T) {
+	_, dns := iamPlanOf("dns", crossplaneaws.ComponentAccessPodIdentity)
+	plan := crossplaneaws.PlatformPlan{Components: []crossplaneaws.PlatformComponentPlan{dns, {Name: "plain"}}}
+	var attachments []string
+	for _, obj := range crossplaneaws.ComponentIAMResources(*dns.IAM) {
+		if _, ok := obj.(*awsiam.RolePolicyAttachment); ok {
+			attachments = append(attachments, obj.GetName())
+		}
+	}
+	if len(attachments) == 0 {
+		t.Fatal("the plan renders no attachment")
+	}
+	view := func(name string, st cloudv1.ManagedResourceState) *cloudv1.ManagedResource {
+		return &cloudv1.ManagedResource{Kind: awsiam.RolePolicyAttachment_Kind, Name: name, State: st}
+	}
+	var views []*cloudv1.ManagedResource
+	for _, a := range attachments {
+		views = append(views, view(a, cloudv1.ManagedResourceState_MANAGED_RESOURCE_STATE_READY))
+	}
+	if got := attachmentsReady(plan, views); !got["dns"] || got["plain"] {
+		t.Errorf("all Ready: %v", got)
+	}
+	views[len(views)-1] = view(attachments[len(attachments)-1], cloudv1.ManagedResourceState_MANAGED_RESOURCE_STATE_CREATING)
+	if got := attachmentsReady(plan, views); got["dns"] {
+		t.Errorf("one creating: %v", got)
 	}
 }

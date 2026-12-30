@@ -14,6 +14,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
+	cloudv1alpha1 "github.com/yindia/cluster-vending/api/v1alpha1"
 	contract "github.com/yindia/cluster-vending/pkg/component/backend"
 	"github.com/yindia/cluster-vending/pkg/config"
 	crossplanebackend "github.com/yindia/cluster-vending/pkg/crossplane/backend"
@@ -284,5 +285,115 @@ func TestShadowFailureDoesNotFailThePass(t *testing.T) {
 	recs := on.logs.shadow()
 	if len(recs) != 1 || recs[0].Level != slog.LevelWarn || attr(recs[0], "error") == "" {
 		t.Fatalf("records %v, want one warning with the error", recs)
+	}
+}
+
+// stateBackend is a crossplane engine whose every component is in state.
+type stateBackend struct{ state contract.Status }
+
+func (b stateBackend) Status(context.Context, contract.Target, contract.Component) (contract.Status, error) {
+	return b.state, nil
+}
+func (stateBackend) Create(context.Context, contract.Target, contract.Component) error { return nil }
+func (stateBackend) Update(context.Context, contract.Target, contract.Component) error { return nil }
+func (stateBackend) Delete(context.Context, contract.Target, contract.Component) error { return nil }
+
+// crossplaneFactory is the crossplane-helm engine for helm, b for
+// crossplane, and none for the other kinds.
+func crossplaneFactory(t *testing.T, kube client.Client, b contract.Backend) *contract.Factory {
+	t.Helper()
+	r := contract.NewRegistry()
+	if err := r.Register(contract.KindHelm, contract.EngineCrossplaneHelm, crossplanebackend.New); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Register(contract.KindCrossplane, contract.EngineCrossplane, func(contract.Deps) (contract.Backend, error) {
+		return b, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []contract.Kind{contract.KindAddon, contract.KindManifests} {
+		u := crossplanebackend.Unavailable{Kind: kind}
+		if err := r.Register(kind, contract.DefaultEngines[kind], func(contract.Deps) (contract.Backend, error) { return u, nil }); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, err := contract.NewFactory(r, nil, contract.Deps{Management: kube})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// podIdentityBase gives base a pod identity role: its plan has IAM.
+func podIdentityBase(w shadowed) {
+	w.src.defs[1].Spec.CloudResources = &cloudv1alpha1.ComponentCloudResources{IAMRole: &cloudv1alpha1.ComponentIAMRole{
+		Access:            cloudv1alpha1.ComponentIAMAccessPodIdentity,
+		ServiceAccounts:   []cloudv1alpha1.ComponentServiceAccount{{Namespace: "base-system", Name: "base"}},
+		ManagedPolicyARNs: []string{"arn:aws:iam::aws:policy/ReadOnlyAccess"}}}
+}
+
+// Without a crossplane engine (Unavailable, as this build's factory has
+// until one is registered), base's cloud node is Unknown: the shadow says
+// it is not judged, and that is no disagreement.
+func TestShadowCloudNodeWithoutEngineIsByDesign(t *testing.T) {
+	w := shadowWorld(t, config.ComponentWalkShadow, func(d *reconcile.Deps) {
+		d.Components = crossplaneFactory(t, d.Kube, crossplanebackend.Unavailable{Kind: contract.KindCrossplane})
+	})
+	podIdentityBase(w)
+	w.helmConfig(t)
+
+	w.install(t)
+
+	recs := w.logs.shadow()
+	if len(recs) != 1 || recs[0].Level != slog.LevelDebug {
+		t.Fatalf("records %v, want one at Debug", recs)
+	}
+	if d := attr(recs[0], "by_design"); !strings.Contains(d, "base/cloud-resources: not judged") {
+		t.Errorf("by_design = %q", d)
+	}
+	if nc := attr(recs[0], "not_comparable"); strings.Contains(nc, "base") {
+		t.Errorf("not_comparable = %q", nc)
+	}
+}
+
+// With a crossplane engine that reads the cloud node Failed while the
+// gate sees no IAM failure, the shadow logs a state disagreement.
+func TestShadowCloudNodeStateDisagreement(t *testing.T) {
+	w := shadowWorld(t, config.ComponentWalkShadow, func(d *reconcile.Deps) {
+		d.Components = crossplaneFactory(t, d.Kube, stateBackend{state: contract.Status{State: dag.Failed, Reason: "Role: denied"}})
+	})
+	podIdentityBase(w)
+	w.helmConfig(t)
+
+	w.install(t)
+
+	recs := w.logs.shadow()
+	if len(recs) != 1 || recs[0].Level != slog.LevelInfo {
+		t.Fatalf("records %v, want one at Info", recs)
+	}
+	if st := attr(recs[0], "state"); !strings.Contains(st, "base/cloud-resources: gate not failed, walk Failed (Role: denied)") {
+		t.Errorf("state = %q", st)
+	}
+}
+
+// A Ready cloud node, as the gate sees it, agrees.
+func TestShadowCloudNodeReadyAgrees(t *testing.T) {
+	w := shadowWorld(t, config.ComponentWalkShadow, func(d *reconcile.Deps) {
+		d.Components = crossplaneFactory(t, d.Kube, stateBackend{state: contract.Status{State: dag.Ready}})
+	})
+	podIdentityBase(w)
+	w.helmConfig(t)
+
+	w.install(t)
+
+	recs := w.logs.shadow()
+	if len(recs) != 1 {
+		t.Fatalf("records %v, want one", recs)
+	}
+	if st := attr(recs[0], "state"); strings.Contains(st, "cloud-resources") {
+		t.Errorf("state = %q", st)
+	}
+	if o := attr(recs[0], "order"); strings.Contains(o, "cloud-resources") {
+		t.Errorf("order = %q", o)
 	}
 }

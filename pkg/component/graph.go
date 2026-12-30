@@ -2,6 +2,7 @@ package component
 
 import (
 	"slices"
+	"strings"
 
 	"github.com/yindia/cluster-vending/pkg/dag"
 )
@@ -57,6 +58,26 @@ func SplitRequires(requires []string) (components, infrastructure []string) {
 	return components, infrastructure
 }
 
+// cloudResourcesSuffix ends the graph name of a definition's cloud
+// resources. A definition name is a DNS subdomain, which has no "/", so it
+// never takes such a name.
+const cloudResourcesSuffix = "/cloud-resources"
+
+// CloudResourcesNode is the graph node of the cloud resources a definition
+// asks for (spec.cloudResources: its IAM role), a crossplane node that the
+// definition's own node requires. It requires the cluster only (an IRSA
+// role trusts its OIDC provider, a pod identity association names it), not
+// what the definition's charts wait for: a role is made while the charts
+// still wait for their nodes, as before the graph. Its name is the graph's only: the objects are named and
+// labelled for the definition.
+func CloudResourcesNode(definition string) string { return definition + cloudResourcesSuffix }
+
+// CloudResourcesOwner is the definition whose cloud resources node name
+// is, and whether it is such a node.
+func CloudResourcesOwner(name string) (string, bool) {
+	return strings.CutSuffix(name, cloudResourcesSuffix)
+}
+
 // Graph is defs as a dag.Graph, with the external nodes given (usually
 // Infrastructure()): each definition requires what it names, and a bundle
 // requires its members (it is Ready once they are). The caller passes every
@@ -67,6 +88,11 @@ func Graph(defs []Definition, external ...dag.Node) (*dag.Graph, error) {
 	nodes = append(nodes, external...)
 	for _, d := range defs {
 		requires := slices.Concat(d.Requires, d.RequiresInfrastructure, d.Includes)
+		if d.CloudResources.IAMRole != nil && !d.IsBundle() {
+			cloud := CloudResourcesNode(d.Name)
+			nodes = append(nodes, dag.Node{Name: cloud, Requires: []string{ClusterNode}})
+			requires = append(requires, cloud)
+		}
 		nodes = append(nodes, dag.Node{Name: d.Name, Requires: requires, Bundle: d.IsBundle()})
 	}
 	return dag.Build(nodes)

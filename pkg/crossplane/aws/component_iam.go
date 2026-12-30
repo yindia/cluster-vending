@@ -283,20 +283,34 @@ func ComponentIAMSet(p ComponentIAMPlan) sequence.Set {
 	return usagesAfterTheirUsers(set, nil)
 }
 
+// OIDCProviderName is the object name of a cluster's IAM OIDC provider,
+// which an IRSA role trusts.
+func OIDCProviderName(clusterPrefix string) string { return clusterPrefix + "-oidc" }
+
+// OIDCProviderARN is the ARN of a cluster's IAM OIDC provider as the
+// management cluster has it; "" while it has none (or no such provider).
+func OIDCProviderARN(provider *awsiam.OpenIDConnectProvider) string {
+	arn := ptr.Deref(provider.Status.AtProvider.Arn, "")
+	if !strings.Contains(arn, oidcProviderARNMarker) {
+		return ""
+	}
+	return arn
+}
+
 // buildIRSARole renders the role once the cluster's OIDC provider has an
 // ARN.
 func (p ComponentIAMPlan) buildIRSARole() func(context.Context, sequence.Observed) (client.Object, string, error) {
 	return func(ctx context.Context, seen sequence.Observed) (client.Object, string, error) {
-		provider := &awsiam.OpenIDConnectProvider{ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: p.ClusterPrefix + "-oidc"}}
+		provider := &awsiam.OpenIDConnectProvider{ObjectMeta: metav1.ObjectMeta{Namespace: p.Namespace, Name: OIDCProviderName(p.ClusterPrefix)}}
 		found, err := seen.Get(ctx, provider)
 		if err != nil {
 			return nil, "", fmt.Errorf("read the cluster's IAM OIDC provider %s: %w", provider.Name, err)
 		}
 		arn := ""
 		if found {
-			arn = ptr.Deref(provider.Status.AtProvider.Arn, "")
+			arn = OIDCProviderARN(provider)
 		}
-		if !strings.Contains(arn, oidcProviderARNMarker) {
+		if arn == "" {
 			return nil, "the cluster's IAM OIDC provider exists (spec.aws.irsa)", nil
 		}
 		live := p

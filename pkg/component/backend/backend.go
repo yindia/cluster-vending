@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/yindia/cluster-vending/pkg/dag"
@@ -103,8 +104,17 @@ type Component struct {
 	// Values are the chart's values (helm) or the add-on's configuration
 	// (addon).
 	Values map[string]any
-	// Objects are the objects (crossplane, manifests).
+	// Objects are the objects (crossplane, manifests), in the order they
+	// are created: each once the one before it is Ready. They are deleted
+	// in reverse.
 	Objects []*unstructured.Unstructured
+	// Owns are the kinds of object the component may have (crossplane,
+	// manifests), whether Objects has one of them now or not; Selector
+	// are the labels its objects carry. An object of these kinds with
+	// these labels that Objects no longer has was the component's and is
+	// deleted. Both are set together, or neither (nothing is pruned).
+	Owns     []schema.GroupVersionKind
+	Selector map[string]string
 	// Helm is where a helm component's charts come from; nil for the
 	// other kinds.
 	Helm *HelmSpec

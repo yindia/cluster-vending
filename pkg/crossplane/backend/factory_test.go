@@ -8,8 +8,9 @@ import (
 	"github.com/yindia/cluster-vending/pkg/dag"
 )
 
-// The factory of this build: crossplane-helm for helm, and every kind with
-// no engine yet refuses each call instead of the factory refusing to start.
+// The factory of this build: crossplane-helm for helm, crossplane for
+// crossplane, and every kind with no engine yet refuses each call instead
+// of the factory refusing to start.
 func TestNewFactory(t *testing.T) {
 	w := newWorld(t)
 	f, err := NewFactory(contract.Deps{Management: w.kube})
@@ -23,7 +24,14 @@ func TestNewFactory(t *testing.T) {
 	if _, ok := b.(*Helm); !ok {
 		t.Errorf("helm: %T, want the crossplane-helm engine", b)
 	}
-	for _, kind := range []contract.Kind{contract.KindAddon, contract.KindManifests, contract.KindCrossplane} {
+	b, err = f.For(contract.KindCrossplane)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := b.(*Managed); !ok {
+		t.Errorf("crossplane: %T, want the crossplane engine", b)
+	}
+	for _, kind := range []contract.Kind{contract.KindAddon, contract.KindManifests} {
 		b, err := f.For(kind)
 		if err != nil {
 			t.Fatal(err)

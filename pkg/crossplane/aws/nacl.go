@@ -20,6 +20,9 @@ type ImportedNetworkACL struct {
 	SubnetIDs []string
 	Rules     []ImportedNetworkACLRule
 	Tags      map[string]string
+	// Kept keeps a custom ACL and its rules (the default one is always
+	// kept).
+	Kept string `json:",omitempty"`
 }
 
 // ImportedNetworkACLRule is one entry of a network ACL. Name is its
@@ -92,7 +95,7 @@ func (b importBuilder) defaultNetworkACL(a ImportedNetworkACL) *awsec2.DefaultNe
 
 func (b importBuilder) networkACL(a ImportedNetworkACL) *awsec2.NetworkACL {
 	return &awsec2.NetworkACL{
-		ObjectMeta: b.meta(a.Name, a.ID, nil),
+		ObjectMeta: kept(b.meta(a.Name, a.ID, nil), a.Kept),
 		Spec: awsec2.NetworkACLSpec{ManagedResourceSpec: b.spec(), ForProvider: awsec2.NetworkACLParameters{
 			Region: ptr.To(b.n.Region), VPCID: ptr.To(b.n.VPC.ID), SubnetIds: ptrs(a.SubnetIDs), Tags: tagPtrs(a.Tags),
 		}},
@@ -110,7 +113,7 @@ func (b importBuilder) networkACLRule(a ImportedNetworkACL, r ImportedNetworkACL
 		params.FromPort, params.ToPort = ptr.To(float64(r.FromPort)), ptr.To(float64(r.ToPort))
 	}
 	return &awsec2.NetworkACLRule{
-		ObjectMeta: b.meta(r.Name, NetworkACLRuleExternalName(a.ID, r.Number, r.Egress, r.Protocol), nil),
+		ObjectMeta: kept(b.meta(r.Name, NetworkACLRuleExternalName(a.ID, r.Number, r.Egress, r.Protocol), nil), a.Kept),
 		Spec:       awsec2.NetworkACLRuleSpec{ManagedResourceSpec: b.spec(), ForProvider: params},
 	}
 }

@@ -160,6 +160,9 @@ func status(row *model.Network, views []*cloudv1.ManagedResource, resources *clo
 		if hint := dependencyHint(views); hint != "" {
 			st.Message += "; " + hint
 		}
+		if kept := leftInPlace(row); kept != "" {
+			st.Message += "; " + kept
+		}
 	case row.State == StateBlocked:
 		st.State = cloudv1.NetworkState_NETWORK_STATE_FAILED
 		st.Message = "import blocked: " + firstBlocking(st.GetImport())

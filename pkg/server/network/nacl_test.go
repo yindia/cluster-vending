@@ -2,6 +2,7 @@ package network
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"connectrpc.com/connect/v2"
@@ -77,8 +78,15 @@ func TestImportNetworkACLs(t *testing.T) {
 		len(def.Spec.ForProvider.Ingress) != 1 || len(def.Spec.ForProvider.SubnetIds) != 2 {
 		t.Errorf("default network ACL after takeover = %v %+v", def.Spec.ManagementPolicies, def.Spec.ForProvider)
 	}
-	if err := f.kube.Get(t.Context(), key(n, "nacl"), acl); err != nil || acl.Spec.ManagementPolicies[0] != "*" {
-		t.Errorf("custom network ACL after takeover = %v, %v", acl.Spec.ManagementPolicies, err)
+	// The custom one is associated with subnet-db too, which is not
+	// imported: deleting the ACL would move that subnet to the default
+	// one, so it is kept on delete.
+	if err := f.kube.Get(t.Context(), key(n, "nacl"), acl); err != nil || slices.Contains(acl.Spec.ManagementPolicies, "Delete") ||
+		slices.Contains(acl.Spec.ManagementPolicies, "*") {
+		t.Errorf("custom network ACL after takeover = %v, %v; want it kept on delete", acl.Spec.ManagementPolicies, err)
+	}
+	if d := lines["NetworkACL/acl-private"].GetDetail(); !strings.Contains(d, "kept on delete: associated with subnet-db, outside the import") {
+		t.Errorf("custom network ACL line = %q, want it kept on delete", d)
 	}
 
 	// Deleting: rules before their ACL, everything before the VPC.

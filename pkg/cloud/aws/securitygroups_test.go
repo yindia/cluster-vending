@@ -23,6 +23,11 @@ func (f *fakeEC2) DescribeSecurityGroupRules(_ context.Context, in *ec2.Describe
 
 func (f *fakeEC2) DescribeNetworkInterfaces(_ context.Context, in *ec2.DescribeNetworkInterfacesInput, _ ...func(*ec2.Options)) (*ec2.DescribeNetworkInterfacesOutput, error) {
 	f.record(in.Filters)
+	if len(in.Filters) > 0 && awssdk.ToString(in.Filters[0].Name) == "vpc-id" {
+		return page(f.vpcInterfaces, in.NextToken, func(n []types.NetworkInterface, next *string) *ec2.DescribeNetworkInterfacesOutput {
+			return &ec2.DescribeNetworkInterfacesOutput{NetworkInterfaces: n, NextToken: next}
+		}), nil
+	}
 	out := &ec2.DescribeNetworkInterfacesOutput{}
 	for _, d := range f.interfaces {
 		out.NetworkInterfaces = append(out.NetworkInterfaces, types.NetworkInterface{Description: awssdk.String(d)})

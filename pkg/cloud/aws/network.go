@@ -26,6 +26,7 @@ type EC2API interface {
 	DescribeNetworkInterfaces(context.Context, *ec2.DescribeNetworkInterfacesInput, ...func(*ec2.Options)) (*ec2.DescribeNetworkInterfacesOutput, error)
 	DescribeNetworkAcls(context.Context, *ec2.DescribeNetworkAclsInput, ...func(*ec2.Options)) (*ec2.DescribeNetworkAclsOutput, error)
 	DescribeFlowLogs(context.Context, *ec2.DescribeFlowLogsInput, ...func(*ec2.Options)) (*ec2.DescribeFlowLogsOutput, error)
+	DescribeVpcEndpoints(context.Context, *ec2.DescribeVpcEndpointsInput, ...func(*ec2.Options)) (*ec2.DescribeVpcEndpointsOutput, error)
 }
 
 // Network is what an existing VPC is made of: the input of an import plan.
@@ -47,6 +48,37 @@ type Network struct {
 	// FlowLogs are the flow logs on the VPC itself (not on its subnets or
 	// network interfaces).
 	FlowLogs []FlowLog
+
+	// What else uses the VPC: nothing of it is imported, and the platform
+	// must not delete what it depends on (the import plan keeps those
+	// resources on delete).
+
+	// OtherSubnets are the VPC's subnets the caller did not name, with the
+	// route table in effect for each.
+	OtherSubnets []Subnet
+	// NetworkInterfaces are the network interfaces in OtherSubnets.
+	NetworkInterfaces []NetworkInterface
+	// VPCEndpoints are the VPC's endpoints (deleted ones are skipped).
+	VPCEndpoints []VPCEndpoint
+}
+
+// NetworkInterface is an ec2 NetworkInterface.
+type NetworkInterface struct {
+	ID, SubnetID string
+	// Type is the interface type (interface, nat_gateway, vpc_endpoint,
+	// lambda, ...).
+	Type        string
+	Description string
+}
+
+// VPCEndpoint is an ec2 VpcEndpoint.
+type VPCEndpoint struct {
+	ID, ServiceName string
+	// Type is Interface, Gateway or GatewayLoadBalancer.
+	Type string
+	// SubnetIDs are the subnets of an interface endpoint; RouteTableIDs
+	// the route tables of a gateway endpoint.
+	SubnetIDs, RouteTableIDs []string
 }
 
 // VPC is an ec2 VPC.
@@ -155,12 +187,15 @@ var (
 
 // DiscoverNetwork reads a VPC and what it is made of, for the subnets the
 // caller passes (AwsImportNetwork.subnet_ids, at least one). A subnet that
-// does not exist is ErrNotFound; one in another VPC is ErrInvalid. The
-// VPC's other subnets are not read.
+// does not exist is ErrNotFound; one in another VPC is ErrInvalid. What
+// else uses the VPC is read too (OtherSubnets, NetworkInterfaces,
+// VPCEndpoints), so the import keeps what the rest of the VPC depends on.
 //
-// Calls: ec2:DescribeVpcs, DescribeSubnets (by ID), DescribeRouteTables,
-// DescribeInternetGateways, DescribeNatGateways, DescribeSecurityGroups
-// (the default group only), DescribeNetworkAcls, and those of flowLogs.
+// Calls (read-only, paginated): ec2:DescribeVpcs, DescribeSubnets (by ID,
+// and by VPC), DescribeRouteTables, DescribeInternetGateways,
+// DescribeNatGateways, DescribeSecurityGroups (the default group only),
+// DescribeNetworkAcls, DescribeVpcEndpoints, DescribeNetworkInterfaces
+// (only when the VPC has other subnets), and those of flowLogs.
 func (t *Tenant) DiscoverNetwork(ctx context.Context, vpcID string, subnetIDs []string) (*Network, error) {
 	if err := validateIDs(vpcID, subnetIDs); err != nil {
 		return nil, err
@@ -199,7 +234,22 @@ func (t *Tenant) DiscoverNetwork(ctx context.Context, vpcID string, subnetIDs []
 	if err != nil {
 		return nil, err
 	}
+	others, err := t.otherSubnets(ctx, byVPC, subnetIDs, routeTables)
+	if err != nil {
+		return nil, err
+	}
+	interfaces, err := t.otherInterfaces(ctx, byVPC, others)
+	if err != nil {
+		return nil, err
+	}
+	endpoints, err := t.vpcEndpoints(ctx, byVPC)
+	if err != nil {
+		return nil, err
+	}
 	return &Network{
+		OtherSubnets:         others,
+		NetworkInterfaces:    interfaces,
+		VPCEndpoints:         endpoints,
 		NetworkACLs:          acls,
 		FlowLogs:             flowLogs,
 		AccountID:            t.AccountID,
@@ -304,9 +354,38 @@ func routeTable(rt types.RouteTable) RouteTable {
 }
 
 func (t *Tenant) subnets(ctx context.Context, vpcID string, ids []string, routeTables []RouteTable) ([]Subnet, error) {
-	var out []Subnet
 	// Unknown IDs fail the whole call with InvalidSubnetID.NotFound.
-	p := ec2.NewDescribeSubnetsPaginator(t.ec2, &ec2.DescribeSubnetsInput{SubnetIds: ids})
+	out, err := t.describeSubnets(ctx, &ec2.DescribeSubnetsInput{SubnetIds: ids}, routeTables)
+	if err != nil {
+		return nil, err
+	}
+	for _, s := range out {
+		if s.vpcID != vpcID {
+			return nil, fmt.Errorf("%w: subnet %s is in %s, not %s", ErrInvalid, s.ID, s.vpcID, vpcID)
+		}
+	}
+	subnets := make([]Subnet, 0, len(out))
+	for _, s := range out {
+		subnets = append(subnets, s.Subnet)
+	}
+	for _, id := range ids {
+		if !slices.ContainsFunc(subnets, func(s Subnet) bool { return s.ID == id }) {
+			return nil, fmt.Errorf("%w: subnet %s", ErrNotFound, id)
+		}
+	}
+	return subnets, nil
+}
+
+// vpcSubnet is a Subnet with its VPC.
+type vpcSubnet struct {
+	Subnet
+	vpcID string
+}
+
+// describeSubnets lists the subnets in, every page, ordered by ID.
+func (t *Tenant) describeSubnets(ctx context.Context, in *ec2.DescribeSubnetsInput, routeTables []RouteTable) ([]vpcSubnet, error) {
+	var out []vpcSubnet
+	p := ec2.NewDescribeSubnetsPaginator(t.ec2, in)
 	for p.HasMorePages() {
 		page, err := p.NextPage(ctx)
 		if err != nil {
@@ -314,11 +393,8 @@ func (t *Tenant) subnets(ctx context.Context, vpcID string, ids []string, routeT
 		}
 		for _, s := range page.Subnets {
 			id := awssdk.ToString(s.SubnetId)
-			if other := awssdk.ToString(s.VpcId); other != vpcID {
-				return nil, fmt.Errorf("%w: subnet %s is in %s, not %s", ErrInvalid, id, other, vpcID)
-			}
 			rt := effectiveRouteTable(routeTables, id)
-			out = append(out, Subnet{
+			out = append(out, vpcSubnet{vpcID: awssdk.ToString(s.VpcId), Subnet: Subnet{
 				ID:                  id,
 				CIDRBlock:           awssdk.ToString(s.CidrBlock),
 				ZoneID:              awssdk.ToString(s.AvailabilityZoneId),
@@ -327,15 +403,72 @@ func (t *Tenant) subnets(ctx context.Context, vpcID string, ids []string, routeT
 				RouteTableID:        rt.ID,
 				Role:                role(rt),
 				Tags:                tags(s.Tags),
-			})
+			}})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
-	for _, id := range ids {
-		if !slices.ContainsFunc(out, func(s Subnet) bool { return s.ID == id }) {
-			return nil, fmt.Errorf("%w: subnet %s", ErrNotFound, id)
+	return out, nil
+}
+
+// otherSubnets are the VPC's subnets that are not named.
+func (t *Tenant) otherSubnets(ctx context.Context, byVPC []types.Filter, named []string, routeTables []RouteTable) ([]Subnet, error) {
+	all, err := t.describeSubnets(ctx, &ec2.DescribeSubnetsInput{Filters: byVPC}, routeTables)
+	if err != nil {
+		return nil, err
+	}
+	var out []Subnet
+	for _, s := range all {
+		if !slices.Contains(named, s.ID) {
+			out = append(out, s.Subnet)
 		}
 	}
+	return out, nil
+}
+
+// otherInterfaces are the VPC's network interfaces in others (none when
+// there are no other subnets: an interface is always in a subnet).
+func (t *Tenant) otherInterfaces(ctx context.Context, byVPC []types.Filter, others []Subnet) ([]NetworkInterface, error) {
+	if len(others) == 0 {
+		return nil, nil
+	}
+	var out []NetworkInterface
+	p := ec2.NewDescribeNetworkInterfacesPaginator(t.ec2, &ec2.DescribeNetworkInterfacesInput{Filters: byVPC})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return nil, translate(err, "describe network interfaces")
+		}
+		for _, n := range page.NetworkInterfaces {
+			subnetID := awssdk.ToString(n.SubnetId)
+			if !slices.ContainsFunc(others, func(s Subnet) bool { return s.ID == subnetID }) {
+				continue
+			}
+			out = append(out, NetworkInterface{ID: awssdk.ToString(n.NetworkInterfaceId), SubnetID: subnetID,
+				Type: string(n.InterfaceType), Description: awssdk.ToString(n.Description)})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// vpcEndpoints are the VPC's endpoints that are not deleted.
+func (t *Tenant) vpcEndpoints(ctx context.Context, byVPC []types.Filter) ([]VPCEndpoint, error) {
+	var out []VPCEndpoint
+	p := ec2.NewDescribeVpcEndpointsPaginator(t.ec2, &ec2.DescribeVpcEndpointsInput{Filters: byVPC})
+	for p.HasMorePages() {
+		page, err := p.NextPage(ctx)
+		if err != nil {
+			return nil, translate(err, "describe VPC endpoints")
+		}
+		for _, e := range page.VpcEndpoints {
+			if e.State == types.StateDeleted {
+				continue
+			}
+			out = append(out, VPCEndpoint{ID: awssdk.ToString(e.VpcEndpointId), ServiceName: awssdk.ToString(e.ServiceName),
+				Type: string(e.VpcEndpointType), SubnetIDs: slices.Clone(e.SubnetIds), RouteTableIDs: slices.Clone(e.RouteTableIds)})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 

@@ -78,8 +78,11 @@ func (s *Reconciler) Reconcile(ctx context.Context, tenantID, id string) error {
 		// What GetNetwork returns while it goes: how far the deletion is.
 		current, err := s.deps.Store.Networks().Get(ctx, tenantID, id)
 		if errors.Is(err, repository.ErrNotFound) {
-			s.deps.Emit(ctx, object(row), reconcile.EventNormal, reconcile.ReasonDeleted,
-				"the network's resources are gone and the network is removed")
+			message := "the network's resources are gone and the network is removed"
+			if kept := leftInPlace(row); kept != "" {
+				message += "; " + kept
+			}
+			s.deps.Emit(ctx, object(row), reconcile.EventNormal, reconcile.ReasonDeleted, message)
 			return failed
 		}
 		if err != nil {

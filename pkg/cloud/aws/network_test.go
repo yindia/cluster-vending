@@ -27,6 +27,15 @@ type fakeEC2 struct {
 	// interfaces are the descriptions of the network interfaces
 	// DescribeNetworkInterfaces returns.
 	interfaces []string
+	// otherSubnets are subnets of the VPC besides allSubnets: only a call
+	// by VPC (not by ID) returns them.
+	otherSubnets []types.Subnet
+	// vpcInterfaces are the network interfaces a call by VPC returns.
+	vpcInterfaces []types.NetworkInterface
+	// endpoints are the VPC's endpoints.
+	endpoints []types.VpcEndpoint
+	// vpcSubnetCalls counts the calls by VPC.
+	vpcSubnetCalls int
 }
 
 func (f *fakeEC2) record(filters []types.Filter) {
@@ -75,7 +84,12 @@ var allSubnets = map[string]types.Subnet{
 }
 
 // DescribeSubnets answers by ID like EC2: one unknown ID fails the call.
+// A call by VPC (vpc-id filter) returns every subnet of the VPC, one page
+// at a time.
 func (f *fakeEC2) DescribeSubnets(_ context.Context, in *ec2.DescribeSubnetsInput, _ ...func(*ec2.Options)) (*ec2.DescribeSubnetsOutput, error) {
+	if len(in.SubnetIds) == 0 && len(in.Filters) > 0 {
+		return f.vpcSubnets(in)
+	}
 	f.subnetCalls++
 	var found []types.Subnet
 	for _, id := range in.SubnetIds {

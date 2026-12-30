@@ -45,41 +45,55 @@ type ImportedNetwork struct {
 	NetworkACLs []ImportedNetworkACL
 }
 
+// Kept, on an imported resource, says why something outside the import
+// uses it ("used by subnet-x, outside the import"); empty when only the
+// import does. A kept resource is retained (RetainAnnotation): after a
+// takeover it is owned without Delete, so deleting the network leaves it
+// in the cloud. The import plan decides it, from what discovery saw of
+// the whole VPC; it is not looked at again later.
+
 // ImportedVPC is the network's VPC.
 type ImportedVPC struct {
 	ID, CIDRBlock string
 	Tags          map[string]string
+	Kept          string `json:",omitempty"`
 }
 
 // ImportedInternetGateway is the VPC's internet gateway.
 type ImportedInternetGateway struct {
 	ID   string
 	Tags map[string]string
+	Kept string `json:",omitempty"`
 }
 
-// ImportedSubnet is one subnet; Name is its managed resource name.
+// ImportedSubnet is one subnet; Name is its managed resource name. A
+// kept subnet keeps its route table association too.
 type ImportedSubnet struct {
 	Name, ID, CIDRBlock, ZoneID string
 	Role                        SubnetRole
 	MapPublicIPOnLaunch         bool
 	Tags                        map[string]string
+	Kept                        string `json:",omitempty"`
 }
 
 // ImportedNAT is a NAT gateway and its Elastic IP; Key names both
-// ("<prefix>-nat-<key>", "<prefix>-eip-<key>").
+// ("<prefix>-nat-<key>", "<prefix>-eip-<key>"). Kept keeps both.
 type ImportedNAT struct {
 	Key, ID, SubnetID, AllocationID string
 	// Private: a private NAT gateway, which has no Elastic IP.
 	Private bool
 	Tags    map[string]string
+	Kept    string `json:",omitempty"`
 }
 
 // ImportedRouteTable is a route table with its subnet associations, its
 // default route and its routes of specific CIDRs to the internet gateway;
 // Key names it ("<prefix>-rt-<key>").
 type ImportedRouteTable struct {
-	Key, ID      string
-	Tags         map[string]string
+	Key, ID string
+	Tags    map[string]string
+	// Kept keeps the table and its routes.
+	Kept         string `json:",omitempty"`
 	Associations []ImportedAssociation
 	DefaultRoute *ImportedRoute
 	// GatewayRoutes are named "<prefix>-route-<key>-gw-<n>", n from 1 (not
@@ -140,6 +154,69 @@ func ImportedNetworkResources(n ImportedNetwork) []client.Object {
 
 type importBuilder struct{ n ImportedNetwork }
 
+// kept is meta retained when why (an Imported* Kept) is set.
+func kept(meta metav1.ObjectMeta, why string) metav1.ObjectMeta {
+	retain(&meta, why != "")
+	return meta
+}
+
+// subnetKept is the Kept of the imported subnet id.
+func (b importBuilder) subnetKept(id string) string {
+	for _, s := range b.n.Subnets {
+		if s.ID == id {
+			return s.Kept
+		}
+	}
+	return ""
+}
+
+// Kept lists what deleting the taken-over network leaves in the cloud
+// because something outside the import uses it, with why ("<Kind> <ID>
+// (<why>)"), in render order: the resources with a Kept, and the shared
+// log groups and roles of the flow logs.
+func (n ImportedNetwork) Kept() []string {
+	var out []string
+	add := func(what, why string) {
+		if why != "" {
+			out = append(out, what+" ("+why+")")
+		}
+	}
+	add("VPC "+n.VPC.ID, n.VPC.Kept)
+	if g := n.InternetGateway; g != nil {
+		add("InternetGateway "+g.ID, g.Kept)
+	}
+	for _, s := range n.Subnets {
+		add("Subnet "+s.ID, s.Kept)
+	}
+	for _, g := range n.NATGateways {
+		what := "NATGateway " + g.ID
+		if !g.Private && g.AllocationID != "" {
+			what += " with EIP " + g.AllocationID
+		}
+		add(what, g.Kept)
+	}
+	for _, rt := range n.RouteTables {
+		add("RouteTable "+rt.ID+" with its routes", rt.Kept)
+	}
+	for _, a := range n.NetworkACLs {
+		if !a.Default {
+			add("NetworkACL "+a.ID+" with its rules", a.Kept)
+		}
+	}
+	seen := map[string]bool{}
+	for _, f := range n.FlowLogs {
+		if f.Group.Shared && !seen["g"+f.Group.LogGroupName] {
+			seen["g"+f.Group.LogGroupName] = true
+			add("Group "+f.Group.LogGroupName, "other VPCs' flow logs use it")
+		}
+		if f.Role.Shared && !seen["r"+f.Role.RoleName] {
+			seen["r"+f.Role.RoleName] = true
+			add("Role "+f.Role.RoleName, "other VPCs' flow logs use it")
+		}
+	}
+	return out
+}
+
 func (b importBuilder) meta(name, externalName string, extra map[string]string) metav1.ObjectMeta {
 	labels := crossplane.NetworkLabels(b.n.TenantID, b.n.NetworkID)
 	maps.Copy(labels, extra)
@@ -170,7 +247,7 @@ func tagPtrs(tags map[string]string) map[string]*string {
 func (b importBuilder) vpc() *awsec2.VPC {
 	v := b.n.VPC
 	return &awsec2.VPC{
-		ObjectMeta: b.meta(b.name("vpc"), v.ID, nil),
+		ObjectMeta: kept(b.meta(b.name("vpc"), v.ID, nil), v.Kept),
 		Spec: awsec2.VPCSpec{ManagedResourceSpec: b.spec(), ForProvider: awsec2.VPCParameters_2{
 			Region: ptr.To(b.n.Region), CidrBlock: ptr.To(v.CIDRBlock), Tags: tagPtrs(v.Tags),
 		}},
@@ -179,7 +256,7 @@ func (b importBuilder) vpc() *awsec2.VPC {
 
 func (b importBuilder) internetGateway(g ImportedInternetGateway) *awsec2.InternetGateway {
 	return &awsec2.InternetGateway{
-		ObjectMeta: b.meta(b.name("igw"), g.ID, nil),
+		ObjectMeta: kept(b.meta(b.name("igw"), g.ID, nil), g.Kept),
 		Spec: awsec2.InternetGatewaySpec{ManagedResourceSpec: b.spec(), ForProvider: awsec2.InternetGatewayParameters_2{
 			Region: ptr.To(b.n.Region), VPCID: ptr.To(b.n.VPC.ID), Tags: tagPtrs(g.Tags),
 		}},
@@ -188,7 +265,8 @@ func (b importBuilder) internetGateway(g ImportedInternetGateway) *awsec2.Intern
 
 func (b importBuilder) subnet(s ImportedSubnet) *awsec2.Subnet {
 	return &awsec2.Subnet{
-		ObjectMeta: b.meta(s.Name, s.ID, map[string]string{crossplane.LabelSubnetRole: string(s.Role), crossplane.LabelZone: s.ZoneID}),
+		ObjectMeta: kept(b.meta(s.Name, s.ID, map[string]string{crossplane.LabelSubnetRole: string(s.Role), crossplane.LabelZone: s.ZoneID}),
+			s.Kept),
 		Spec: awsec2.SubnetSpec{ManagedResourceSpec: b.spec(), ForProvider: awsec2.SubnetParameters_2{
 			Region: ptr.To(b.n.Region), VPCID: ptr.To(b.n.VPC.ID), CidrBlock: ptr.To(s.CIDRBlock),
 			AvailabilityZoneID: ptr.To(s.ZoneID), MapPublicIPOnLaunch: ptr.To(s.MapPublicIPOnLaunch), Tags: tagPtrs(s.Tags),
@@ -198,7 +276,7 @@ func (b importBuilder) subnet(s ImportedSubnet) *awsec2.Subnet {
 
 func (b importBuilder) eip(g ImportedNAT) *awsec2.EIP {
 	return &awsec2.EIP{
-		ObjectMeta: b.meta(b.name("eip-"+g.Key), g.AllocationID, nil),
+		ObjectMeta: kept(b.meta(b.name("eip-"+g.Key), g.AllocationID, nil), g.Kept),
 		Spec: awsec2.EIPSpec{ManagedResourceSpec: b.spec(), ForProvider: awsec2.EIPParameters{
 			Region: ptr.To(b.n.Region), Domain: ptr.To("vpc"),
 		}},
@@ -211,7 +289,7 @@ func (b importBuilder) nat(g ImportedNAT) *awsec2.NATGateway {
 		connectivity = "private"
 	}
 	return &awsec2.NATGateway{
-		ObjectMeta: b.meta(b.name("nat-"+g.Key), g.ID, nil),
+		ObjectMeta: kept(b.meta(b.name("nat-"+g.Key), g.ID, nil), g.Kept),
 		Spec: awsec2.NATGatewaySpec{ManagedResourceSpec: b.spec(), ForProvider: awsec2.NATGatewayParameters_2{
 			Region: ptr.To(b.n.Region), SubnetID: ptr.To(g.SubnetID), AllocationID: optional(g.AllocationID),
 			ConnectivityType: ptr.To(connectivity), Tags: tagPtrs(g.Tags),
@@ -221,7 +299,7 @@ func (b importBuilder) nat(g ImportedNAT) *awsec2.NATGateway {
 
 func (b importBuilder) routeTable(rt ImportedRouteTable) *awsec2.RouteTable {
 	return &awsec2.RouteTable{
-		ObjectMeta: b.meta(b.name("rt-"+rt.Key), rt.ID, nil),
+		ObjectMeta: kept(b.meta(b.name("rt-"+rt.Key), rt.ID, nil), rt.Kept),
 		Spec: awsec2.RouteTableSpec{ManagedResourceSpec: b.spec(), ForProvider: awsec2.RouteTableParameters_2{
 			Region: ptr.To(b.n.Region), VPCID: ptr.To(b.n.VPC.ID), Tags: tagPtrs(rt.Tags),
 		}},
@@ -243,14 +321,14 @@ func (b importBuilder) route(rt ImportedRouteTable, suffix string, r ImportedRou
 		params.NATGatewayID = ptr.To(id)
 	}
 	return &awsec2.Route{
-		ObjectMeta: b.meta(b.name(suffix), RouteExternalName(rt.ID, destination), nil),
+		ObjectMeta: kept(b.meta(b.name(suffix), RouteExternalName(rt.ID, destination), nil), rt.Kept),
 		Spec:       awsec2.RouteSpec{ManagedResourceSpec: b.spec(), ForProvider: params},
 	}
 }
 
 func (b importBuilder) association(rt ImportedRouteTable, a ImportedAssociation) *awsec2.RouteTableAssociation {
 	return &awsec2.RouteTableAssociation{
-		ObjectMeta: b.meta(a.SubnetName+"-rta", a.ID, nil),
+		ObjectMeta: kept(b.meta(a.SubnetName+"-rta", a.ID, nil), b.subnetKept(a.SubnetID)),
 		Spec: awsec2.RouteTableAssociationSpec{ManagedResourceSpec: b.spec(), ForProvider: awsec2.RouteTableAssociationParameters{
 			Region: ptr.To(b.n.Region), SubnetID: ptr.To(a.SubnetID), RouteTableID: ptr.To(rt.ID),
 		}},

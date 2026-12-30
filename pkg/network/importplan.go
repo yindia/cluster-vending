@@ -63,6 +63,8 @@ type planner struct {
 	// subnetNames maps subnet IDs to managed resource names.
 	subnetNames map[string]string
 	natKeys     map[string]string
+	// out is what is used outside the import: kept on delete.
+	out outsideUse
 }
 
 // PlanImport maps a discovered network onto the contract: the layout it
@@ -75,8 +77,14 @@ type planner struct {
 // main route table, other routes, unused NAT gateways, the default security
 // group, other flow logs and network ACLs) or BLOCKING (not expressible in
 // the contract).
+//
+// A resource that something outside the import uses (outsideUses: a
+// subnet of the VPC the import does not name, a network interface in one,
+// a VPC endpoint) is kept on delete: its line's detail says so and why
+// ("kept on delete: used by subnet-x, outside the import"), and so do the
+// lines of what goes with it (its routes, its Elastic IP).
 func PlanImport(d *awscloud.Network, base crossplaneaws.ImportedNetwork) ImportPlan {
-	p := &planner{d: d, base: base, subnetNames: map[string]string{}, natKeys: map[string]string{}}
+	p := &planner{d: d, base: base, subnetNames: map[string]string{}, natKeys: map[string]string{}, out: outsideUses(d)}
 	p.plan.Layout = &cloudv1.NetworkLayout{CidrBlock: d.VPC.CIDRBlock}
 	p.plan.Resources = base
 	p.vpc()
@@ -100,8 +108,8 @@ func (p *planner) lineOf(apiVersion, kind, name, externalName, specPath string, 
 
 func (p *planner) vpc() {
 	v := p.d.VPC
-	p.plan.Resources.VPC = crossplaneaws.ImportedVPC{ID: v.ID, CIDRBlock: v.CIDRBlock, Tags: v.Tags}
-	disposition, detail := cloudv1.Disposition_DISPOSITION_MATCHES, ""
+	p.plan.Resources.VPC = crossplaneaws.ImportedVPC{ID: v.ID, CIDRBlock: v.CIDRBlock, Tags: v.Tags, Kept: p.out.vpc}
+	disposition, detail := cloudv1.Disposition_DISPOSITION_MATCHES, withKept("", p.out.vpc)
 	if prefix, err := netip.ParsePrefix(v.CIDRBlock); err != nil || prefix.Bits() < minVPCPrefix || prefix.Bits() > maxVPCPrefix {
 		disposition, detail = cloudv1.Disposition_DISPOSITION_BLOCKING,
 			fmt.Sprintf("VPC CIDR %s: networks are /%d to /%d", v.CIDRBlock, minVPCPrefix, maxVPCPrefix)
@@ -113,8 +121,8 @@ func (p *planner) vpc() {
 	}
 	if len(p.d.InternetGateways) > 0 {
 		g := p.d.InternetGateways[0]
-		p.plan.Resources.InternetGateway = &crossplaneaws.ImportedInternetGateway{ID: g.ID, Tags: g.Tags}
-		p.line("InternetGateway", p.base.Prefix+"-igw", g.ID, "", cloudv1.Disposition_DISPOSITION_MATCHES, "")
+		p.plan.Resources.InternetGateway = &crossplaneaws.ImportedInternetGateway{ID: g.ID, Tags: g.Tags, Kept: p.out.vpc}
+		p.line("InternetGateway", p.base.Prefix+"-igw", g.ID, "", cloudv1.Disposition_DISPOSITION_MATCHES, withKept("", p.out.vpc))
 	}
 }
 
@@ -141,7 +149,7 @@ func (p *planner) subnets() {
 		p.subnetNames[s.ID] = name
 		p.plan.Resources.Subnets = append(p.plan.Resources.Subnets, crossplaneaws.ImportedSubnet{
 			Name: name, ID: s.ID, CIDRBlock: s.CIDRBlock, ZoneID: s.ZoneID, Role: role,
-			MapPublicIPOnLaunch: s.MapPublicIPOnLaunch, Tags: s.Tags})
+			MapPublicIPOnLaunch: s.MapPublicIPOnLaunch, Tags: s.Tags, Kept: p.out.subnets[s.ID]})
 		p.plan.Layout.Subnets = append(p.plan.Layout.Subnets, &cloudv1.Subnet{Role: subnetRole(role), CidrBlock: s.CIDRBlock, ZoneId: s.ZoneID})
 		p.subnetLine(name, s, role, path)
 		if role == crossplaneaws.SubnetPublic {
@@ -174,11 +182,12 @@ func (p *planner) subnetLine(name string, s awscloud.Subnet, role crossplaneaws.
 	if role == crossplaneaws.SubnetPublic {
 		tag = crossplaneaws.TagELB
 	}
+	kept := p.out.subnets[s.ID]
 	if s.Tags[tag] == "1" {
-		p.line("Subnet", name, s.ID, path, cloudv1.Disposition_DISPOSITION_MATCHES, "")
+		p.line("Subnet", name, s.ID, path, cloudv1.Disposition_DISPOSITION_MATCHES, withKept("", kept))
 		return
 	}
-	p.line("Subnet", name, s.ID, path, cloudv1.Disposition_DISPOSITION_WILL_UPDATE, "adds tag "+tag+"=1")
+	p.line("Subnet", name, s.ID, path, cloudv1.Disposition_DISPOSITION_WILL_UPDATE, withKept("adds tag "+tag+"=1", kept))
 }
 
 // routeTables imports the route tables of the named subnets with their
@@ -224,10 +233,13 @@ func (p *planner) routeTable(rt awscloud.RouteTable, assocs []crossplaneaws.Impo
 	if keys[key]++; keys[key] > 1 {
 		key = fmt.Sprintf("%s-%d", key, keys[key])
 	}
-	t := crossplaneaws.ImportedRouteTable{Key: key, ID: rt.ID, Tags: rt.Tags, Associations: assocs}
-	p.line("RouteTable", p.base.Prefix+"-rt-"+key, rt.ID, "", cloudv1.Disposition_DISPOSITION_MATCHES, "")
+	t := crossplaneaws.ImportedRouteTable{Key: key, ID: rt.ID, Tags: rt.Tags, Associations: assocs, Kept: p.out.routeTables[rt.ID]}
+	kept := t.Kept != ""
+	p.line("RouteTable", p.base.Prefix+"-rt-"+key, rt.ID, "", cloudv1.Disposition_DISPOSITION_MATCHES, withKept("", t.Kept))
 	for _, a := range assocs {
-		p.line("RouteTableAssociation", a.SubnetName+"-rta", a.ID, "", cloudv1.Disposition_DISPOSITION_MATCHES, "")
+		// A kept subnet keeps its association (crossplaneaws renders it so).
+		p.line("RouteTableAssociation", a.SubnetName+"-rta", a.ID, "", cloudv1.Disposition_DISPOSITION_MATCHES,
+			keptWith("", a.SubnetID, p.out.subnets[a.SubnetID] != ""))
 	}
 	for _, r := range rt.Routes {
 		switch {
@@ -235,7 +247,7 @@ func (p *planner) routeTable(rt awscloud.RouteTable, assocs []crossplaneaws.Impo
 		case r.DestinationCIDRBlock == "0.0.0.0/0" && (r.NATGatewayID != "" || r.GatewayID != "") && t.DefaultRoute == nil:
 			t.DefaultRoute = &crossplaneaws.ImportedRoute{GatewayID: r.GatewayID, NATGatewayID: r.NATGatewayID}
 			p.line("Route", p.base.Prefix+"-route-"+key, crossplaneaws.RouteExternalName(rt.ID, "0.0.0.0/0"), "",
-				cloudv1.Disposition_DISPOSITION_MATCHES, "")
+				cloudv1.Disposition_DISPOSITION_MATCHES, keptWith("", rt.ID, kept))
 			if r.NATGatewayID != "" {
 				p.useNAT(r.NATGatewayID)
 			}
@@ -244,7 +256,7 @@ func (p *planner) routeTable(rt awscloud.RouteTable, assocs []crossplaneaws.Impo
 			t.GatewayRoutes = append(t.GatewayRoutes, crossplaneaws.ImportedRoute{GatewayID: r.GatewayID, Destination: r.DestinationCIDRBlock})
 			p.line("Route", fmt.Sprintf("%s-route-%s-gw-%d", p.base.Prefix, key, len(t.GatewayRoutes)),
 				crossplaneaws.RouteExternalName(rt.ID, r.DestinationCIDRBlock), "", cloudv1.Disposition_DISPOSITION_CARRIED_OVER,
-				fmt.Sprintf("route %s to the internet gateway, kept as it is", r.DestinationCIDRBlock))
+				keptWith(fmt.Sprintf("route %s to the internet gateway, kept as it is", r.DestinationCIDRBlock), rt.ID, kept))
 		default:
 			p.line("Route", "", rt.ID+"_"+routeDestination(r), "", cloudv1.Disposition_DISPOSITION_NOT_IMPORTED,
 				fmt.Sprintf("route %s -> %s is not imported yet", routeDestination(r), routeTarget(r)))
@@ -302,12 +314,14 @@ func (p *planner) useNAT(id string) {
 		}
 		// A private NAT gateway has no Elastic IP.
 		private := g.ConnectivityType == "private" || alloc == ""
+		kept := p.out.nats[g.ID]
 		p.plan.Resources.NATGateways = append(p.plan.Resources.NATGateways,
-			crossplaneaws.ImportedNAT{Key: key, ID: g.ID, SubnetID: g.SubnetID, AllocationID: alloc, Private: private, Tags: g.Tags})
+			crossplaneaws.ImportedNAT{Key: key, ID: g.ID, SubnetID: g.SubnetID, AllocationID: alloc, Private: private, Tags: g.Tags, Kept: kept})
 		if !private {
-			p.line("EIP", p.base.Prefix+"-eip-"+key, alloc, "", cloudv1.Disposition_DISPOSITION_MATCHES, "")
+			p.line("EIP", p.base.Prefix+"-eip-"+key, alloc, "", cloudv1.Disposition_DISPOSITION_MATCHES, keptWith("", g.ID, kept != ""))
 		}
-		p.line("NATGateway", p.base.Prefix+"-nat-"+key, g.ID, "spec.layout.nat_gateway_mode", cloudv1.Disposition_DISPOSITION_MATCHES, "")
+		p.line("NATGateway", p.base.Prefix+"-nat-"+key, g.ID, "spec.layout.nat_gateway_mode", cloudv1.Disposition_DISPOSITION_MATCHES,
+			withKept("", kept))
 		for _, extra := range g.AllocationIDs[min(1, len(g.AllocationIDs)):] {
 			p.line("EIP", "", extra, "", cloudv1.Disposition_DISPOSITION_NOT_IMPORTED,
 				"secondary NAT gateway addresses are not imported yet")
@@ -364,8 +378,9 @@ func (p *planner) networkACLs() {
 		default:
 			custom++
 			acl.Name = numbered(p.base.Prefix+"-nacl", custom)
+			acl.Kept = p.out.acls[a.ID]
 			p.line("NetworkACL", acl.Name, a.ID, "", cloudv1.Disposition_DISPOSITION_CARRIED_OVER,
-				fmt.Sprintf("associated with %d subnets", len(a.SubnetIDs)))
+				withKept(fmt.Sprintf("associated with %d subnets", len(a.SubnetIDs)), acl.Kept))
 		}
 		for _, r := range a.Rules {
 			rule := crossplaneaws.ImportedNetworkACLRule{Number: r.Number, Egress: r.Egress, Protocol: r.Protocol, Action: r.Action,
@@ -378,7 +393,7 @@ func (p *planner) networkACLs() {
 				}
 				rule.Name = fmt.Sprintf("%s-%s-%d", acl.Name, direction, r.Number)
 				p.line("NetworkACLRule", rule.Name, crossplaneaws.NetworkACLRuleExternalName(a.ID, r.Number, r.Egress, r.Protocol),
-					"", cloudv1.Disposition_DISPOSITION_CARRIED_OVER, "")
+					"", cloudv1.Disposition_DISPOSITION_CARRIED_OVER, keptWith("", a.ID, acl.Kept != ""))
 			}
 			acl.Rules = append(acl.Rules, rule)
 		}

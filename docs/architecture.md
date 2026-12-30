@@ -442,6 +442,24 @@ the association may exist before the agent). A cluster whose add-ons lack the
 agent keeps the component waiting, with "add eks-pod-identity-agent to
 spec.aws.addons".
 
+An adopted add-on that keeps its IRSA role (`serviceAccountRoleArn`, see
+`addonRoles` below) reaches AWS through that role, not Pod Identity, so it does
+not pull the agent in: the import plan, an update and an automatic upgrade
+resolve the add-ons with the adoption's IRSA add-ons left out
+(`IRSAAddons`, `ResolveAddonsAdopted`). Another add-on or a component on Pod
+Identity still pulls it in, and the reason names only those. An update of an
+imported cluster that leaves the agent out keeps it while the platform
+components it gets, or an enabled tenant component of the cluster, use Pod
+Identity.
+
+**Adopted node group version.** The takeover renders the adopted node group at
+the version its import found while the control plane stays on the minor it was
+found under. It is never rendered below the minor the node group reports
+running (`status.atProvider.version`, read by the upgrade gate): a group
+upgraded outside the platform (found at 1.30, now 1.31 under a 1.31 control
+plane) renders 1.31, not a downgrade, and counts as on target. Clusters the
+platform created render as before.
+
 **Takeover** (`takeover <id>`, with `--acknowledge-not-imported` when the plan
 has `NotImported` lines). It makes the platform the owner: the set is rendered
 again as owned and applied through the engine. Nothing is read and edited in
@@ -536,6 +554,19 @@ the plan's role line says the existing role is kept. An add-on on IRSA keeps its
 add-on with neither gets the platform's setup role (`WillCreate`). If the role
 of an association cannot be read, the plan is `Blocking`. All of this is stored
 in the adoption (`addonRoles`).
+
+The import plan also lists what the takeover installs for the platform
+components (the catalog's for the provider): per component one `WillCreate`
+line for its main Helm release (object `<prefix>-<release>`, external name
+`<namespace>/<release>`, its CRD chart and companions named in the detail), one
+for its IAM role, and one each for the platform pool's `EC2NodeClass` and
+`NodePool`. The plan cannot read the workload cluster. A component the cluster
+already runs as a Helm release of the same name in the same namespace is found
+at the takeover, before anything is written, and kept off (not installed, its
+own release untouched); the release line says so and that `cluster retry
+--adopt <component>` hands it to the platform. `skip_platform_components` is a
+takeover option, unknown when the import is planned: each of these lines says
+that such a takeover creates none of them.
 
 The platform needs Kubernetes access to a cluster someone else created:
 ClusterAuth, Helm, the platform pool and live reads all use the account's

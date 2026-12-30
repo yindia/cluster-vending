@@ -150,7 +150,7 @@ func (s *Reconciler) viewOf(ctx context.Context, row *model.Cluster, records []m
 		return nil, fault.New(fault.Unavailable, "cannot read the cluster from the management cluster")
 	}
 	u.karpenterNodes = hasKarpenterNodes(row)
-	u.kept = keptNodeVersion(u.target, Adoption(row).NodeGroup)
+	u.kept = keptNodeVersion(u.target, Adoption(row).NodeGroup, highestNodeVersion(u.nodes))
 	if r := nodeGroupsOfPass(ctx); r != nil {
 		u.kubelets = &r.kubelets
 	}

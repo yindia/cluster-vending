@@ -24,15 +24,15 @@ import (
 // offers is found out by the reconciler before it applies the change
 // (reconcilecluster: resolve).
 func (s *ClusterService) prepareVersions(ctx context.Context, row *model.Cluster, spec *cloudv1.ClusterSpec) error {
-	spec.GetAws().Addons = corecluster.ResolveAddons(spec.GetAws().GetAddons(), row.Imported)
-	if row.Imported && s.Reconciler != nil && reconcilecluster.PlatformManaged(row) {
-		// The platform components it gets that use Pod Identity need the
-		// agent too.
-		components, err := s.PodIdentityComponents(ctx, string(row.Provider))
+	// An adopted add-on that keeps its IRSA role needs no agent.
+	irsa := corecluster.IRSAAddons(reconcilecluster.Adoption(row).AddonRoles)
+	spec.GetAws().Addons = corecluster.ResolveAddonsAdopted(spec.GetAws().GetAddons(), row.Imported, irsa)
+	if row.Imported && s.Reconciler != nil {
+		components, err := s.podIdentityComponents(ctx, row)
 		if err != nil {
 			return err
 		}
-		spec.GetAws().Addons = corecluster.WithPodIdentityAgent(spec.GetAws().GetAddons(), components)
+		spec.GetAws().Addons = corecluster.WithPodIdentityAgentAdopted(spec.GetAws().GetAddons(), components, irsa)
 	}
 	if spec.GetControlPlane().GetKubernetesVersion() != "" {
 		return nil
@@ -43,6 +43,27 @@ func (s *ClusterService) prepareVersions(ctx context.Context, row *model.Cluster
 	}
 	spec.ControlPlane.KubernetesVersion = live
 	return nil
+}
+
+// podIdentityComponents are the components of an imported cluster that
+// need the Pod Identity agent: the platform components it gets (when the
+// platform manages them) and its enabled tenant components whose role is
+// reached through Pod Identity. An update that leaves the agent out does
+// not drop it while one of them is there.
+func (s *ClusterService) podIdentityComponents(ctx context.Context, row *model.Cluster) ([]string, error) {
+	var components []string
+	if reconcilecluster.PlatformManaged(row) {
+		platform, err := s.PodIdentityComponents(ctx, string(row.Provider))
+		if err != nil {
+			return nil, err
+		}
+		components = platform
+	}
+	tenant, err := s.TenantPodIdentityComponents(ctx, row)
+	if err != nil {
+		return nil, err
+	}
+	return append(components, tenant...), nil
 }
 
 // withUnknownVersions is spec as a plan can show it before the reconciler

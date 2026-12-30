@@ -91,17 +91,30 @@ func (u upgrade) onTarget(version string) bool {
 // keptNodeVersion is the version an adopted node group (pool, the
 // adoption's; nil for a cluster the platform created) is rendered at
 // with the control plane on target and no upgrade holding it
-// (crossplaneaws.ClusterPlan.NodeGroupVersion), when that is not
-// target's minor; empty otherwise.
-func keptNodeVersion(target string, pool *crossplaneaws.NodePoolPlan) string {
+// (crossplaneaws.ClusterPlan.NodeGroupVersion, never below observed, the
+// highest version the node groups report), when that is not target's
+// minor; empty otherwise.
+func keptNodeVersion(target string, pool *crossplaneaws.NodePoolPlan, observed string) string {
 	if pool == nil {
 		return ""
 	}
-	p := crossplaneaws.ClusterPlan{KubernetesVersion: target, NodePool: *pool}
+	p := crossplaneaws.ClusterPlan{KubernetesVersion: target, NodePool: *pool, NodeGroupObservedVersion: observed}
 	if v := p.NodeGroupVersion(); !sameMinor(v, target) {
 		return v
 	}
 	return ""
+}
+
+// highestNodeVersion is the newest of the versions the node groups
+// report ("1.<minor>[.patch]"); empty when none is known.
+func highestNodeVersion(versions []string) string {
+	best, bestMinor := "", -1
+	for _, v := range versions {
+		if n, ok := minorOf(v); ok && n > bestMinor {
+			best, bestMinor = v, n
+		}
+	}
+	return best
 }
 
 // nodesSettled: every node group reports the target, is applied at it, and
@@ -178,9 +191,12 @@ func (s *Reconciler) GateUpgrade(ctx context.Context, row *model.Cluster, plan *
 	if err != nil {
 		return false, err
 	}
-	// Before any hold: what the plan renders the node group at with the
-	// control plane on the target.
-	u.kept = keptNodeVersion(plan.KubernetesVersion, &plan.NodePool)
+	// The node group is never rendered below what it runs (a group
+	// upgraded outside the platform is not downgraded). Before any hold:
+	// what the plan renders the node group at with the control plane on
+	// the target.
+	plan.NodeGroupObservedVersion = highestNodeVersion(u.nodes)
+	u.kept = keptNodeVersion(plan.KubernetesVersion, &plan.NodePool, plan.NodeGroupObservedVersion)
 	step := stepUnspecified
 	if stored := storedUpgrade(row); sameMinor(stored.GetToVersion(), u.target) {
 		step = stepOf(stored)

@@ -40,7 +40,7 @@ func podIdentityAgentNodeState(row *model.Cluster, prefix string, views []*cloud
 	if err != nil {
 		return dag.Unknown
 	}
-	addons := corecluster.ResolveAddons(spec.GetAws().GetAddons(), row.Imported)
+	addons := corecluster.ResolveAddonsAdopted(spec.GetAws().GetAddons(), row.Imported, corecluster.IRSAAddons(Adoption(row).AddonRoles))
 	if !slices.ContainsFunc(addons, func(a *cloudv1.AwsAddon) bool { return a.GetName() == crossplaneaws.PodIdentityAgent }) {
 		return dag.Absent
 	}

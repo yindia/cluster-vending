@@ -81,6 +81,12 @@ func TestPodIdentityAgentNodeState(t *testing.T) {
 	importedWith := &model.Cluster{Imported: true,
 		Resource: model.Resource{Spec: model.JSON(`{"aws":{"addons":[{"name":"` + crossplaneaws.PodIdentityAgent + `"}]}}`)}}
 	broken := &model.Cluster{Resource: model.Resource{Spec: model.JSON(`{`)}}
+	// An adopted EBS CSI driver on IRSA needs no agent; one on Pod
+	// Identity pulls it in.
+	ebs := model.JSON(`{"aws":{"addons":[{"name":"aws-ebs-csi-driver"}]}}`)
+	ebsOnIRSA := &model.Cluster{Imported: true, Resource: model.Resource{Spec: ebs},
+		Adoption: model.JSON(`{"addonRoles":{"aws-ebs-csi-driver":{"serviceAccountRoleArn":"arn:aws:iam::1:role/ebs"}}}`)}
+	ebsOnPodIdentity := &model.Cluster{Imported: true, Resource: model.Resource{Spec: ebs}}
 	for _, tt := range []struct {
 		name  string
 		row   *model.Cluster
@@ -94,6 +100,8 @@ func TestPodIdentityAgentNodeState(t *testing.T) {
 		{"imported without it", imported, addon(cloudv1.ManagedResourceState_MANAGED_RESOURCE_STATE_READY), dag.Absent},
 		{"imported with it", importedWith, addon(cloudv1.ManagedResourceState_MANAGED_RESOURCE_STATE_READY), dag.Ready},
 		{"spec unreadable", broken, nil, dag.Unknown},
+		{"imported, EBS CSI on IRSA: no agent needed", ebsOnIRSA, nil, dag.Absent},
+		{"imported, EBS CSI on Pod Identity: the agent's Addon", ebsOnPodIdentity, addon(cloudv1.ManagedResourceState_MANAGED_RESOURCE_STATE_READY), dag.Ready},
 	} {
 		if got := podIdentityAgentNodeState(tt.row, prefix, tt.views); got != tt.want {
 			t.Errorf("%s: %s, want %s", tt.name, got, tt.want)

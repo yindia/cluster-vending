@@ -64,6 +64,8 @@ func (s *ClusterService) planUpdate(ctx context.Context, req *cloudv1.UpdateClus
 	if err != nil {
 		return nil, connect.NewError(connect.CodeUnavailable, "cannot read the cluster's EKS cluster")
 	}
+	// The update's end state keeps the node group at no less than it runs.
+	final.NodeGroupObservedVersion = first.NodeGroupObservedVersion
 	waits := first.Waits()
 	final.AssumeLive()
 	records, err := s.deps.Store.ManagedResources().ListByOwner(ctx, model.OwnerCluster, row.ID)
@@ -151,7 +153,7 @@ func (s *ClusterService) renderChanges(ctx context.Context, render crossplaneaws
 		},
 		CreateDetail: func(body *unstructured.Unstructured) string {
 			// The Pod Identity agent an add-on of the render pulled in says why.
-			if detail := corecluster.AddonCreateDetail(body, render.AddonPlans()); detail != "" {
+			if detail := corecluster.AddonCreateDetailAdopted(body, render.AddonPlans(), corecluster.IRSAAddons(render.AddonRoles)); detail != "" {
 				return detail
 			}
 			return corecluster.CreateDetail(body, replacing)

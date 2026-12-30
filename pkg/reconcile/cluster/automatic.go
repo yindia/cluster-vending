@@ -26,7 +26,7 @@ func SetAutomaticVersion(row *model.Cluster, version string) error {
 	}
 	spec.ControlPlane.KubernetesVersion = version
 	if aws := spec.GetAws(); aws != nil {
-		aws.Addons = corecluster.ResolveAddons(aws.GetAddons(), row.Imported)
+		aws.Addons = corecluster.ResolveAddonsAdopted(aws.GetAddons(), row.Imported, corecluster.IRSAAddons(Adoption(row).AddonRoles))
 	}
 	if row.Spec, err = Encode(spec); err != nil {
 		return err

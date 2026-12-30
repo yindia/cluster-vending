@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"strings"
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
@@ -82,6 +83,13 @@ type ClusterPlan struct {
 	// of KubernetesVersion: during an upgrade they follow the control
 	// plane, not the target (EKS refuses nodes newer than the cluster).
 	NodeKubernetesVersion string
+	// NodeGroupObservedVersion is the highest version the cluster's node
+	// groups report running (status.atProvider.version), set by the
+	// reconciler from what it observes; empty when none is known. The
+	// default node group is never rendered below its minor
+	// (NodeGroupVersion): a group upgraded outside the platform is not
+	// downgraded. Not stored.
+	NodeGroupObservedVersion string `json:"-"`
 	// SubnetObjects are the network's Subnet objects of SubnetIDs: the
 	// cluster's Usages keep them while the EKS cluster exists.
 	SubnetObjects []string
@@ -661,15 +669,39 @@ func (b clusterBuilder) nodeVersion() string { return b.p.NodeGroupVersion() }
 // rendered at: NodeKubernetesVersion during an upgrade, else
 // KubernetesVersion; an adopted group's own version (NodePoolPlan.Version)
 // while that is still the minor of the control plane it was found under.
+// Never below the minor the node group is observed to run
+// (NodeGroupObservedVersion): EKS cannot downgrade a node group.
 func (p ClusterPlan) NodeGroupVersion() string {
 	v := p.KubernetesVersion
 	if p.NodeKubernetesVersion != "" {
 		v = p.NodeKubernetesVersion
 	}
 	if n := p.NodePool; n.Version != "" && sameMinor(v, n.ControlPlaneVersion) {
-		return n.Version
+		v = n.Version
+	}
+	if minorBelow(v, p.NodeGroupObservedVersion) {
+		return p.NodeGroupObservedVersion
 	}
 	return v
+}
+
+// minorBelow reports whether version a is of an older minor than b;
+// false when either is empty or not "major.minor[.patch]".
+func minorBelow(a, b string) bool {
+	am, an, aok := minorNumbers(a)
+	bm, bn, bok := minorNumbers(b)
+	return aok && bok && (am < bm || am == bm && an < bn)
+}
+
+// minorNumbers are the major and minor numbers of a version.
+func minorNumbers(v string) (major, minor int, ok bool) {
+	parts := strings.SplitN(strings.TrimPrefix(v, "v"), ".", 3)
+	if len(parts) < 2 {
+		return 0, 0, false
+	}
+	major, err1 := strconv.Atoi(parts[0])
+	minor, err2 := strconv.Atoi(parts[1])
+	return major, minor, err1 == nil && err2 == nil
 }
 
 // sameMinor reports whether two Kubernetes versions are of one minor

@@ -1,6 +1,7 @@
 package cluster
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -164,6 +165,29 @@ func TestPlanImportKeepsAnAddonsIRSARole(t *testing.T) {
 		if strings.HasPrefix(obj.GetName(), importPrefix+"-ebs-csi-") {
 			t.Errorf("takeover renders %T %s for an IRSA add-on", obj, obj.GetName())
 		}
+	}
+	// On IRSA it needs no Pod Identity agent: none is pulled in.
+	if slices.ContainsFunc(plan.Spec.GetAws().GetAddons(), func(a *cloudv1.AwsAddon) bool { return a.GetName() == crossplaneaws.PodIdentityAgent }) {
+		t.Errorf("spec add-ons %v pull in %s for an IRSA add-on", plan.Spec.GetAws().GetAddons(), crossplaneaws.PodIdentityAgent)
+	}
+	if l := lineOf(plan, "Addon", importPrefix+"-addon-"+crossplaneaws.PodIdentityAgent); l != nil {
+		t.Errorf("plan line %v for the agent, want none", l)
+	}
+}
+
+// An IRSA add-on next to one on Pod Identity: the agent is pulled in,
+// needed by the Pod Identity one only.
+func TestPlanImportAgentNeededOnlyByPodIdentityAddons(t *testing.T) {
+	found := olderCluster(awscloud.Addon{Name: ebsAddon, Version: "v1.37.0-eksbuild.1", ServiceAccountRoleARN: ebsRoleARN},
+		awscloud.Addon{Name: "aws-efs-csi-driver", Version: "v2.1.0-eksbuild.1"})
+	plan := planWith(t, found, "")
+	if plan.Blocked() {
+		t.Fatalf("blocked: %v", plan.Lines)
+	}
+	l := lineOf(plan, "Addon", importPrefix+"-addon-"+crossplaneaws.PodIdentityAgent)
+	if l == nil || l.GetDisposition() != cloudv1.Disposition_DISPOSITION_WILL_CREATE ||
+		!strings.Contains(l.GetDetail(), "needed by aws-efs-csi-driver (Pod Identity)") {
+		t.Errorf("agent line = %v, want WILL_CREATE needed by aws-efs-csi-driver only", l)
 	}
 }
 

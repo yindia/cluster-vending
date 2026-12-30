@@ -46,7 +46,8 @@ func podIdentityAgentChange(a *accepted) (agentChange, error) {
 		return agentChange{}, connect.NewError(connect.CodeInternal, err.Error())
 	}
 	agent := crossplaneaws.PodIdentityAgent
-	addons := corecluster.ResolveAddons(spec.GetAws().GetAddons(), row.Imported)
+	irsa := corecluster.IRSAAddons(reconcilecluster.Adoption(row).AddonRoles)
+	addons := corecluster.ResolveAddonsAdopted(spec.GetAws().GetAddons(), row.Imported, irsa)
 	if agent == "" || slices.ContainsFunc(addons, func(x *cloudv1.AwsAddon) bool { return x.GetName() == agent }) {
 		return agentChange{}, nil
 	}
@@ -57,7 +58,7 @@ func podIdentityAgentChange(a *accepted) (agentChange, error) {
 	if spec.GetAws() == nil {
 		spec.Provider = &cloudv1.ClusterSpec_Aws{Aws: &cloudv1.AwsClusterSpec{}}
 	}
-	spec.GetAws().Addons = corecluster.WithPodIdentityAgent(addons, []string{a.entry.Name})
+	spec.GetAws().Addons = corecluster.WithPodIdentityAgentAdopted(addons, []string{a.entry.Name}, irsa)
 	return agentChange{spec: spec, reason: "adds " + agent + ": " + why}, nil
 }
 

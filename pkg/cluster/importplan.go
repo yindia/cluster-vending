@@ -51,6 +51,11 @@ type ImportInput struct {
 	// (the role its ProviderConfig assumes): a cluster with no access entry
 	// for it gets an admin one at the takeover (Adoption.PlatformAdmin).
 	PlatformPrincipal string
+	// PlatformComponents are the platform components the takeover
+	// installs (the catalog's for the cluster's provider, in install
+	// order): the plan lists their Helm releases, IAM roles and the
+	// platform pool as WILL_CREATE. None: no catalog.
+	PlatformComponents []PlatformComponent
 }
 
 // ImportPlan is what ImportCluster does with a discovered cluster.
@@ -108,7 +113,9 @@ const EKSAPIVersion = "eks.aws.m.upbound.io/v1beta1"
 //	              Identity agent when an adopted add-on or a component
 //	              needs it, an admin access entry for the platform's
 //	              provider role when the cluster has none, the IAM OIDC
-//	              provider when the cluster has none, ...)
+//	              provider when the cluster has none, the platform
+//	              components' Helm releases and IAM roles and the
+//	              platform pool: ImportInput.PlatformComponents, ...)
 //	CARRIED_OVER  no spec field describes it (extra role policies, the OIDC
 //	              provider, the log group, the KMS key, identity provider
 //	              configs, other add-ons and pod identities, the control
@@ -138,7 +145,7 @@ func PlanImport(in ImportInput) ImportPlan {
 	if p.plan.Blocked() {
 		return p.plan
 	}
-	spec, err := resolveSpec(p.deriveSpec(zones), zones, true, in.PodIdentityComponents)
+	spec, err := resolveSpec(p.deriveSpec(zones), zones, true, in.PodIdentityComponents, foundIRSAAddons(d))
 	if err == nil {
 		err = protovalidate.Validate(&cloudv1.Cluster{Name: in.Name, Spec: spec})
 	}
@@ -167,10 +174,24 @@ func PlanImport(in ImportInput) ImportPlan {
 	// taken over with skip_platform_components: the plan announces them.
 	render.Karpenter = true
 	p.adopt(render, group)
+	p.platformComponents()
 	p.carryOver(render)
 	p.leftAlone(group)
 	p.defaultAddonsLeftAlone()
 	return p.plan
+}
+
+// foundIRSAAddons are the add-ons the cluster runs on an IRSA role
+// (serviceAccountRoleArn): adopted, they keep it (addonRoles) and need no
+// Pod Identity agent.
+func foundIRSAAddons(d *awscloud.Cluster) []string {
+	var out []string
+	for _, a := range d.Addons {
+		if a.ServiceAccountRoleARN != "" {
+			out = append(out, a.Name)
+		}
+	}
+	return out
 }
 
 type importPlanner struct {
@@ -532,7 +553,8 @@ func (p *importPlanner) createDetail(rendered *unstructured.Unstructured) string
 	if name != crossplaneaws.PodIdentityAgent {
 		return added
 	}
-	if reason := PodIdentityAgentReason(PodIdentityUsers(p.plan.Spec.GetAws().GetAddons(), p.in.PodIdentityComponents)); reason != "" {
+	users := PodIdentityUsersAdopted(p.plan.Spec.GetAws().GetAddons(), p.in.PodIdentityComponents, IRSAAddons(p.plan.Adoption.AddonRoles))
+	if reason := PodIdentityAgentReason(users); reason != "" {
 		return reason + ": " + added + "; without it the pod identity associations give the pods no credentials"
 	}
 	return added

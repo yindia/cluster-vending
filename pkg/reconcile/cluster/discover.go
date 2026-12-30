@@ -119,15 +119,16 @@ func (s *Reconciler) discoverImport(ctx context.Context, row *model.Cluster) (bo
 		// stays DISCOVERING and looks again, rather than blocking for good.
 		return false, fault.New(fault.Unavailable, fmt.Sprintf("the EKS cluster is %s; the import waits for it to be ACTIVE", found.Status))
 	}
-	// The platform components the takeover installs that reach AWS through
-	// Pod Identity need its agent, like an adopted add-on that does.
-	podIdentity, err := s.PodIdentityComponents(ctx, string(row.Provider))
+	// The platform components the takeover installs are listed in the plan;
+	// those that reach AWS through Pod Identity need its agent, like an
+	// adopted add-on that does.
+	components, podIdentity, err := s.importComponents(ctx, string(row.Provider))
 	if err != nil {
 		return false, err
 	}
 	plan := corecluster.PlanImport(corecluster.ImportInput{Found: found, Name: row.Name, NodeGroup: req.GetAws().GetDefaultNodeGroupName(),
 		NetworkID: network.ID, Region: network.Region, Subnets: corecluster.PrivateSubnets(views),
-		Base: s.Base(row, account), Scheme: s.deps.Kube.Scheme(), PodIdentityComponents: podIdentity,
+		Base: s.Base(row, account), Scheme: s.deps.Kube.Scheme(), PodIdentityComponents: podIdentity, PlatformComponents: components,
 		// The role the account's ProviderConfig assumes: the platform's
 		// identity on the cluster (ClusterAuth, Helm, live reads).
 		PlatformPrincipal: account.Identity})

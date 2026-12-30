@@ -147,3 +147,25 @@ func TestEnableWithTheAgentChangesNoCluster(t *testing.T) {
 		t.Errorf("a role-less component changed the cluster: generation %d -> %d", before.Generation, after.Generation)
 	}
 }
+
+// An imported cluster whose EBS CSI driver keeps its IRSA role has no
+// agent, and nothing there needs one. Enabling a Pod Identity component
+// on it adds the agent.
+func TestEnablePodIdentityAddsTheAgentBesideAnIRSAAddon(t *testing.T) {
+	w := podIdentityWorld(t)
+	row := w.storedCluster(t)
+	row.Spec = model.JSON(`{"controlPlane":{"kubernetesVersion":"1.37"},"aws":{"addons":[{"name":"aws-ebs-csi-driver","version":"v1.40.0-eksbuild.1"}]}}`)
+	row.Adoption = model.JSON(`{"addonRoles":{"aws-ebs-csi-driver":{"serviceAccountRoleArn":"arn:aws:iam::1:role/ebs"}}}`)
+	if err := w.store.Clusters().Update(t.Context(), row); err != nil {
+		t.Fatal(err)
+	}
+
+	c := w.enable(t, "s3-reader", nil)
+
+	if msg := c.GetStatus().GetMessage(); !strings.Contains(msg, agentNote) {
+		t.Errorf("message = %q, want %q", msg, agentNote)
+	}
+	if names := addonNames(t, w.storedCluster(t)); !slices.Equal(names, []string{"aws-ebs-csi-driver", crossplaneaws.PodIdentityAgent}) {
+		t.Errorf("add-ons = %v, want the EBS driver and the agent", names)
+	}
+}

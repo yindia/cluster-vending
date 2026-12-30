@@ -89,13 +89,14 @@ func ChooseSubnets(subnets []PrivateSubnet, zoneIDs []string) ([]string, []strin
 // them from its config (ClusterPlan.System), or an imported cluster from
 // what its import found (Adoption.NodeGroup).
 func ResolveSpec(in *cloudv1.ClusterSpec, zones []string) (*cloudv1.ClusterSpec, error) {
-	return resolveSpec(in, zones, false, nil)
+	return resolveSpec(in, zones, false, nil, nil)
 }
 
 // resolveSpec is ResolveSpec; an imported cluster's add-ons are not merged
 // with the defaults (ResolveAddons), and get the Pod Identity agent when
-// they or podIdentityComponents need it (WithPodIdentityAgent).
-func resolveSpec(in *cloudv1.ClusterSpec, zones []string, imported bool, podIdentityComponents []string) (*cloudv1.ClusterSpec, error) {
+// they or podIdentityComponents need it (WithPodIdentityAgentAdopted: an
+// add-on of irsa, on its IRSA role, does not).
+func resolveSpec(in *cloudv1.ClusterSpec, zones []string, imported bool, podIdentityComponents, irsa []string) (*cloudv1.ClusterSpec, error) {
 	spec := cloneSpec(in)
 	spec.Network.ZoneIds = zones
 	aws := spec.GetAws()
@@ -105,7 +106,7 @@ func resolveSpec(in *cloudv1.ClusterSpec, zones []string, imported bool, podIden
 	if aws.AccessConfig.AuthenticationMode == cloudv1.AwsAuthenticationMode_AWS_AUTHENTICATION_MODE_UNSPECIFIED {
 		aws.AccessConfig.AuthenticationMode = cloudv1.AwsAuthenticationMode_AWS_AUTHENTICATION_MODE_API
 	}
-	aws.Addons = WithPodIdentityAgent(ResolveAddons(aws.GetAddons(), imported), podIdentityComponents)
+	aws.Addons = WithPodIdentityAgentAdopted(ResolveAddonsAdopted(aws.GetAddons(), imported, irsa), podIdentityComponents, irsa)
 	ResolveReleaseFields(spec)
 	return spec, ResolveOptions(spec)
 }
@@ -133,6 +134,13 @@ var ErrNoPublicAccessCIDRs = errors.New(
 // Pod Identity agent, which an add-on of the spec that needs it pulls in
 // (WithPodIdentityAgent; the defaults have it already).
 func ResolveAddons(addons []*cloudv1.AwsAddon, imported bool) []*cloudv1.AwsAddon {
+	return ResolveAddonsAdopted(addons, imported, nil)
+}
+
+// ResolveAddonsAdopted is ResolveAddons for an imported cluster whose
+// adopted add-ons of irsa keep their IRSA role (IRSAAddons of
+// Adoption.AddonRoles): they do not pull in the Pod Identity agent.
+func ResolveAddonsAdopted(addons []*cloudv1.AwsAddon, imported bool, irsa []string) []*cloudv1.AwsAddon {
 	if !imported {
 		return MergeAddons(addons)
 	}
@@ -140,7 +148,7 @@ func ResolveAddons(addons []*cloudv1.AwsAddon, imported bool) []*cloudv1.AwsAddo
 	for _, a := range addons {
 		out = append(out, proto.CloneOf(a))
 	}
-	return WithPodIdentityAgent(out, nil)
+	return WithPodIdentityAgentAdopted(out, nil, irsa)
 }
 
 // MergeAddons is the default add-ons, each replaced by the entry of the

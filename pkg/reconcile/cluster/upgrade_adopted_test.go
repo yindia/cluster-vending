@@ -146,13 +146,13 @@ func TestStatusOfAnImportedClusterWithAKeptNodeGroup(t *testing.T) {
 
 	kept := upgrade{target: "1.31", controlPlane: "1.31", nodes: []string{"1.30"},
 		nodeGroups: map[string]string{"prod-default": "1.30"}, nodeSpecs: map[string]string{"prod-default": "1.30"},
-		kept: keptNodeVersion("1.31", pool)}
+		kept: keptNodeVersion("1.31", pool, "1.30")}
 	if got := kept.status(row, views, nil, componentsState{}); got != nil {
 		t.Errorf("upgrade %v, want none: the node group runs what the plan renders", got)
 	}
 
 	moved := upgrade{target: "1.32", controlPlane: "1.32", nodes: []string{"1.30"},
-		nodeGroups: map[string]string{"prod-default": "1.30"}, kept: keptNodeVersion("1.32", pool)}
+		nodeGroups: map[string]string{"prod-default": "1.30"}, kept: keptNodeVersion("1.32", pool, "1.30")}
 	if got := moved.status(row, views, nil, componentsState{}); got.GetPhase() != stepNodes {
 		t.Errorf("phase %s, want NODE_GROUPS once the control plane moved on", got.GetPhase())
 	}
@@ -163,18 +163,90 @@ func TestKeptNodeVersion(t *testing.T) {
 	tests := []struct {
 		name, target string
 		pool         *crossplaneaws.NodePoolPlan
+		observed     string
 		want         string
 	}{
-		{"kept under the minor it was found", "1.31", pool, "1.30"},
-		{"upgrade moved the target", "1.32", pool, ""},
-		{"created cluster", "1.31", nil, ""},
-		{"found at the control plane's minor", "1.31", &crossplaneaws.NodePoolPlan{Version: "1.31.4", ControlPlaneVersion: "1.31"}, ""},
+		{"kept under the minor it was found", "1.31", pool, "1.30", "1.30"},
+		{"kept, nothing observed", "1.31", pool, "", "1.30"},
+		{"upgraded outside the platform", "1.31", pool, "1.31", ""},
+		{"upgrade moved the target", "1.32", pool, "1.30", ""},
+		{"created cluster", "1.31", nil, "1.30", ""},
+		{"found at the control plane's minor", "1.31", &crossplaneaws.NodePoolPlan{Version: "1.31.4", ControlPlaneVersion: "1.31"}, "", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := keptNodeVersion(tt.target, tt.pool); got != tt.want {
+			if got := keptNodeVersion(tt.target, tt.pool, tt.observed); got != tt.want {
 				t.Errorf("keptNodeVersion = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// An adopted node group upgraded outside the platform (found at 1.30,
+// now at 1.31 under its 1.31 control plane) renders 1.31, not a
+// downgrade to the version its import found, and the gate holds nothing.
+func TestGateKeepsAnAdoptedNodeGroupUpgradedOutsideThePlatform(t *testing.T) {
+	s := gateWorld(t, "1.31", "1.31")
+	plan := adoptedGatePlan("1.31")
+
+	gated, err := s.GateUpgrade(t.Context(), gateRow(t, noUpgrade, "", ""), &plan)
+
+	if err != nil || gated {
+		t.Fatalf("gated %t (%v), want not gated: the node group runs the target", gated, err)
+	}
+	if v := plan.NodeGroupVersion(); v != "1.31" {
+		t.Errorf("node group rendered at %q, want the 1.31 it runs (no downgrade)", v)
+	}
+}
+
+// A cluster the platform created renders as before: its node group at
+// the target, whatever older version it reports.
+func TestGateRendersACreatedClusterAtTheTarget(t *testing.T) {
+	s := gateWorld(t, "1.31", "1.30")
+	plan := adoptedGatePlan("1.31")
+	plan.Adoption, plan.NodePool = crossplaneaws.Adoption{}, crossplaneaws.NodePoolPlan{}
+
+	if _, err := s.GateUpgrade(t.Context(), gateRow(t, noUpgrade, "", ""), &plan); err != nil {
+		t.Fatal(err)
+	}
+	if v := plan.NodeGroupVersion(); v != "1.31" {
+		t.Errorf("node group rendered at %q, want the target 1.31", v)
+	}
+}
+
+// The status of an adopted node group upgraded outside the platform
+// reports no upgrade: it runs the target.
+func TestStatusOfAnAdoptedNodeGroupUpgradedOutsideThePlatform(t *testing.T) {
+	yes := cloudv1.ConditionStatus_CONDITION_STATUS_TRUE
+	row := &model.Cluster{Resource: model.Resource{Base: model.Base{ID: "c-1", UpdatedAt: time.Now()},
+		State: StateRunning, Generation: 4, AppliedGeneration: 4}}
+	views := []*cloudv1.ManagedResource{
+		upgradeView("Cluster", "prod", readyState, yes, ""),
+		upgradeView(KindNodeGroup, "prod-default", readyState, yes, ""),
+	}
+	pool := &crossplaneaws.NodePoolPlan{Version: "1.30", ControlPlaneVersion: "1.31"}
+	u := upgrade{target: "1.31", controlPlane: "1.31", nodes: []string{"1.31"},
+		nodeGroups: map[string]string{"prod-default": "1.31"}, nodeSpecs: map[string]string{"prod-default": "1.31"},
+		kept: keptNodeVersion("1.31", pool, highestNodeVersion([]string{"1.31"}))}
+	if got := u.status(row, views, nil, componentsState{}); got != nil {
+		t.Errorf("upgrade %v, want none", got)
+	}
+}
+
+func TestHighestNodeVersion(t *testing.T) {
+	tests := []struct {
+		in   []string
+		want string
+	}{
+		{nil, ""},
+		{[]string{"1.30"}, "1.30"},
+		{[]string{"1.30", "1.31", "1.29"}, "1.31"},
+		{[]string{"1.9", "1.10"}, "1.10"},
+		{[]string{"", "1.30"}, "1.30"},
+	}
+	for _, tt := range tests {
+		if got := highestNodeVersion(tt.in); got != tt.want {
+			t.Errorf("highestNodeVersion(%v) = %q, want %q", tt.in, got, tt.want)
+		}
 	}
 }

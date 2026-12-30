@@ -413,6 +413,22 @@ The plan has one line per resource with a disposition: `Matches`,
   (for example an existing flow log). They are marked and never removed on a
   re-render. They are deleted with their owner.
 
+**Imported add-ons and the Pod Identity agent.** An imported cluster's
+`spec.aws.addons` holds the EKS add-ons it runs, and no defaults: a default
+add-on it lacks is a `NotImported` line ("stays as it is"). The one exception
+is the Pod Identity agent (`podIdentityAgent: true` in
+`pkg/crossplane/aws/addons.yaml`). An add-on with a `setup` there (the EBS,
+EFS, FSx and Mountpoint CSI drivers) renders a Pod Identity role and
+association, and so does a component whose `cloudResources.iamRole.access` is
+`PodIdentity`. Without the agent those pods get no credentials. So when the
+spec has such an add-on, or the takeover installs such a platform component,
+the agent is pulled into the spec (`pkg/cluster` `WithPodIdentityAgent`,
+version resolved like any add-on's). The plan shows it as `WillCreate`, with
+the reason, for example "needed by aws-ebs-csi-driver (Pod Identity)". An
+update that adds such an add-on to an imported cluster pulls the agent in the
+same way, and the update's plan shows it created with the reason. A cluster
+the platform creates already has the agent among its defaults.
+
 **Takeover** (`takeover <id>`, with `--acknowledge-not-imported` when the plan
 has `NotImported` lines). It makes the platform the owner: the set is rendered
 again as owned and applied through the engine. Nothing is read and edited in

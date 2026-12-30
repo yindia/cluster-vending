@@ -43,6 +43,10 @@ type ImportInput struct {
 	Base crossplaneaws.ClusterPlan
 	// Scheme knows the kinds of the rendered objects.
 	Scheme *runtime.Scheme
+	// PodIdentityComponents are the components the takeover installs whose
+	// IAM role is PodIdentity: like an adopted add-on with a Pod Identity
+	// setup, they pull in the agent (WithPodIdentityAgent).
+	PodIdentityComponents []string
 }
 
 // ImportPlan is what ImportCluster does with a discovered cluster.
@@ -96,7 +100,9 @@ const EKSAPIVersion = "eks.aws.m.upbound.io/v1beta1"
 //	WILL_UPDATE   adopted; the takeover changes it (the platform's tags, a
 //	              field the contract renders differently)
 //	WILL_CREATE   the platform adds it at the takeover (the kubeconfig
-//	              object, default add-ons the cluster lacks, ...)
+//	              object, the platform components' IAM, the Pod
+//	              Identity agent when an adopted add-on or a component
+//	              needs it, ...)
 //	CARRIED_OVER  no spec field describes it (extra role policies, the OIDC
 //	              provider, the log group, the KMS key, identity provider
 //	              configs, other add-ons and pod identities, the control
@@ -104,7 +110,8 @@ const EKSAPIVersion = "eks.aws.m.upbound.io/v1beta1"
 //	              imported as it is
 //	NOT_IMPORTED  stays unmanaged (other node groups, EKS-managed access
 //	              entries, the node group's launch template and security
-//	              groups)
+//	              groups, default add-ons the cluster does not run as EKS
+//	              add-ons)
 //	BLOCKING      not expressible: a field EKS cannot change differs from
 //	              the render, or the spec is not valid
 func PlanImport(in ImportInput) ImportPlan {
@@ -118,7 +125,7 @@ func PlanImport(in ImportInput) ImportPlan {
 	if p.plan.Blocked() {
 		return p.plan
 	}
-	spec, err := ResolveSpec(p.deriveSpec(zones), zones)
+	spec, err := resolveSpec(p.deriveSpec(zones), zones, true, in.PodIdentityComponents)
 	if err == nil {
 		err = protovalidate.Validate(&cloudv1.Cluster{Name: in.Name, Spec: spec})
 	}
@@ -129,7 +136,7 @@ func PlanImport(in ImportInput) ImportPlan {
 	p.plan.Spec = spec
 	p.plan.Adoption = crossplaneaws.Adoption{ClusterRoleName: d.Role.Name, ClusterRoleTrust: d.Role.AssumeRolePolicy,
 		NodeRoleName: d.NodeRole.Name, NodeRoleTrust: d.NodeRole.AssumeRolePolicy, ExternalNames: map[string]string{},
-		BootstrapAdmin: d.BootstrapAdmin, NodeGroup: nodePool(group)}
+		BootstrapAdmin: d.BootstrapAdmin, NodeGroup: nodePool(group, d.Version)}
 	base := in.Base
 	base.Adoption = p.plan.Adoption
 	render := RenderPlan(spec, subnetIDs, base)
@@ -141,6 +148,7 @@ func PlanImport(in ImportInput) ImportPlan {
 	p.adopt(render, group)
 	p.carryOver(render)
 	p.leftAlone(group)
+	p.defaultAddonsLeftAlone()
 	return p.plan
 }
 
@@ -311,10 +319,13 @@ var importableAMITypes = []string{
 // nodePool is the adopted node group's settings as found (EKS
 // spellings): what the imported cluster's node group is rendered from, kept
 // with its adoption. The platform never changes them. With a launch
-// template the disk is the template's.
-func nodePool(g awscloud.NodeGroup) *crossplaneaws.NodePoolPlan {
+// template the disk is the template's. Its Kubernetes version is kept
+// under the control plane's (controlPlane) until an upgrade moves the
+// control plane on (NodePoolPlan.Version).
+func nodePool(g awscloud.NodeGroup, controlPlane string) *crossplaneaws.NodePoolPlan {
 	pool := &crossplaneaws.NodePoolPlan{InstanceTypes: slices.Clone(g.InstanceTypes), CapacityType: g.CapacityType,
-		AMIType: g.AMIType, Labels: maps.Clone(g.Labels), MinSize: g.MinSize, MaxSize: g.MaxSize, Desired: g.DesiredSize}
+		AMIType: g.AMIType, Labels: maps.Clone(g.Labels), MinSize: g.MinSize, MaxSize: g.MaxSize, Desired: g.DesiredSize,
+		Version: g.Version, ControlPlaneVersion: controlPlane}
 	if g.LaunchTemplateID != "" {
 		pool.LaunchTemplate = &crossplaneaws.LaunchTemplatePlan{ID: g.LaunchTemplateID, Version: g.LaunchTemplateVersion}
 	} else {
@@ -382,14 +393,30 @@ func (p *importPlanner) adopt(render crossplaneaws.ClusterPlan, g awscloud.NodeG
 		}
 		name, exists := crossplaneaws.Adopt(obj, ids)
 		if !exists {
-			p.line(u.GetAPIVersion(), u.GetKind(), u.GetName(), "", "", cloudv1.Disposition_DISPOSITION_WILL_CREATE,
-				"the platform adds it at the takeover")
+			p.line(u.GetAPIVersion(), u.GetKind(), u.GetName(), "", "", cloudv1.Disposition_DISPOSITION_WILL_CREATE, p.createDetail(u))
 			continue
 		}
 		p.plan.Objects = append(p.plan.Objects, obj)
 		disposition, detail := p.compare(u, g)
 		p.line(u.GetAPIVersion(), u.GetKind(), u.GetName(), name, "", disposition, detail)
 	}
+}
+
+// createDetail says why the takeover creates rendered: the Pod Identity
+// agent says what needs it.
+func (p *importPlanner) createDetail(rendered *unstructured.Unstructured) string {
+	const added = "the platform adds it at the takeover"
+	if rendered.GetKind() != "Addon" {
+		return added
+	}
+	name, _, _ := unstructured.NestedString(rendered.Object, "spec", "forProvider", "addonName")
+	if name != crossplaneaws.PodIdentityAgent {
+		return added
+	}
+	if reason := PodIdentityAgentReason(PodIdentityUsers(p.plan.Spec.GetAws().GetAddons(), p.in.PodIdentityComponents)); reason != "" {
+		return reason + ": " + added + "; without it the pod identity associations give the pods no credentials"
+	}
+	return added
 }
 
 // compare tells what the takeover changes on an adopted object: the
@@ -616,5 +643,23 @@ func (p *importPlanner) leftAlone(g awscloud.NodeGroup) {
 	if g.LaunchTemplateID != "" {
 		p.line("ec2.aws.m.upbound.io/v1beta1", "LaunchTemplate", "", g.LaunchTemplateID, "",
 			cloudv1.Disposition_DISPOSITION_NOT_IMPORTED, "the node group's launch template stays with its owner; the node group refers to it by ID and version")
+	}
+}
+
+// defaultAddonsLeftAlone lists the default add-ons the cluster does not
+// run as EKS add-ons: an import does not create them (the cluster may run
+// them self-managed, or another CNI), and the tenant adds one through
+// spec.aws.addons when it wants it managed. The spec has one only when
+// something pulled it in (the Pod Identity agent): that one is created
+// (adopt).
+func (p *importPlanner) defaultAddonsLeftAlone() {
+	d := p.in.Found
+	for _, name := range crossplaneaws.DefaultAddons {
+		if slices.ContainsFunc(d.Addons, func(a awscloud.Addon) bool { return a.Name == name }) ||
+			hasAddon(p.plan.Spec.GetAws().GetAddons(), name) {
+			continue
+		}
+		p.line(EKSAPIVersion, "Addon", "", d.Name+":"+name, "spec.aws.addons", cloudv1.Disposition_DISPOSITION_NOT_IMPORTED,
+			"the cluster does not run it as an EKS add-on: it stays as it is (self-managed or absent); add it to spec.aws.addons to have the platform manage it")
 	}
 }

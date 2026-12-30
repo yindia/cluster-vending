@@ -89,6 +89,13 @@ func ChooseSubnets(subnets []PrivateSubnet, zoneIDs []string) ([]string, []strin
 // them from its config (ClusterPlan.System), or an imported cluster from
 // what its import found (Adoption.NodeGroup).
 func ResolveSpec(in *cloudv1.ClusterSpec, zones []string) (*cloudv1.ClusterSpec, error) {
+	return resolveSpec(in, zones, false, nil)
+}
+
+// resolveSpec is ResolveSpec; an imported cluster's add-ons are not merged
+// with the defaults (ResolveAddons), and get the Pod Identity agent when
+// they or podIdentityComponents need it (WithPodIdentityAgent).
+func resolveSpec(in *cloudv1.ClusterSpec, zones []string, imported bool, podIdentityComponents []string) (*cloudv1.ClusterSpec, error) {
 	spec := cloneSpec(in)
 	spec.Network.ZoneIds = zones
 	aws := spec.GetAws()
@@ -98,7 +105,7 @@ func ResolveSpec(in *cloudv1.ClusterSpec, zones []string) (*cloudv1.ClusterSpec,
 	if aws.AccessConfig.AuthenticationMode == cloudv1.AwsAuthenticationMode_AWS_AUTHENTICATION_MODE_UNSPECIFIED {
 		aws.AccessConfig.AuthenticationMode = cloudv1.AwsAuthenticationMode_AWS_AUTHENTICATION_MODE_API
 	}
-	aws.Addons = MergeAddons(aws.GetAddons())
+	aws.Addons = WithPodIdentityAgent(ResolveAddons(aws.GetAddons(), imported), podIdentityComponents)
 	ResolveReleaseFields(spec)
 	return spec, ResolveOptions(spec)
 }
@@ -117,6 +124,24 @@ func ResolveReleaseFields(spec *cloudv1.ClusterSpec) {
 // ErrNoPublicAccessCIDRs: the spec does not say who may reach the API.
 var ErrNoPublicAccessCIDRs = errors.New(
 	"spec.control_plane.endpoint_access.public_access_cidrs needs at least one CIDR (0.0.0.0/0 for any)")
+
+// ResolveAddons are the add-ons a cluster's spec stores: a cluster the
+// platform created has the default add-ons (MergeAddons); an imported one
+// has exactly the add-ons it names. Its import named the ones EKS ran; a
+// default add-on it lacks stays as it is (self-managed, another CNI, or
+// absent) until the tenant adds it through spec.aws.addons, except the
+// Pod Identity agent, which an add-on of the spec that needs it pulls in
+// (WithPodIdentityAgent; the defaults have it already).
+func ResolveAddons(addons []*cloudv1.AwsAddon, imported bool) []*cloudv1.AwsAddon {
+	if !imported {
+		return MergeAddons(addons)
+	}
+	out := make([]*cloudv1.AwsAddon, 0, len(addons))
+	for _, a := range addons {
+		out = append(out, proto.CloneOf(a))
+	}
+	return WithPodIdentityAgent(out, nil)
+}
 
 // MergeAddons is the default add-ons, each replaced by the entry of the
 // same name in addons, followed by the other entries in their order.

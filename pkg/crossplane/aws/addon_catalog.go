@@ -28,6 +28,19 @@ var addonCatalog = mustParseAddonCatalog(addonsFile)
 // (default: true in addons.yaml).
 var DefaultAddons = addonCatalog.Defaults()
 
+// PodIdentityAgent is the add-on that hands pods their EKS Pod Identity
+// credentials (podIdentityAgent: true in addons.yaml): without it on the
+// cluster a pod identity association gives the pods nothing.
+var PodIdentityAgent = addonCatalog.podIdentityAgent
+
+// AddonUsesPodIdentity reports whether the add-on's setup (addons.yaml)
+// gives its service account a role through EKS Pod Identity: it needs
+// PodIdentityAgent on the cluster.
+func AddonUsesPodIdentity(name string) bool {
+	_, ok := addonCatalog.setups[name]
+	return ok
+}
+
 // ImportableAddons are the known add-ons an imported cluster's spec can
 // hold: those whose setup takes nothing from the spec that an import
 // cannot read back (the Mountpoint driver's buckets).
@@ -40,9 +53,12 @@ func ImportableAddons() []string {
 
 // AddonEntry is one add-on of addons.yaml.
 type AddonEntry struct {
-	Name      string             `json:"name"`
-	Default   bool               `json:"default,omitempty"`
-	Placement *AddonPlacementDoc `json:"placement,omitempty"`
+	Name    string `json:"name"`
+	Default bool   `json:"default,omitempty"`
+	// PodIdentityAgent: the add-on is the EKS Pod Identity agent, which the
+	// setups' associations need on the cluster.
+	PodIdentityAgent bool               `json:"podIdentityAgent,omitempty"`
+	Placement        *AddonPlacementDoc `json:"placement,omitempty"`
 	// Configuration are configurationValues keys the platform sets on every
 	// cluster, over the tenant's (addon_configuration.go).
 	Configuration map[string]any  `json:"configuration,omitempty"`
@@ -82,6 +98,8 @@ type AddonCatalog struct {
 	setups     map[string]addonSetup
 	// configurations are the enforced configurationValues keys by add-on.
 	configurations map[string]map[string]any
+	// podIdentityAgent is the entry with podIdentityAgent; empty: none.
+	podIdentityAgent string
 }
 
 // Names are the catalog's add-ons, in its order.
@@ -173,11 +191,32 @@ func ParseAddonCatalog(raw []byte) (AddonCatalog, error) {
 		if err := c.addSetup(e, shorts); err != nil {
 			return AddonCatalog{}, fmt.Errorf("addons.yaml: %s: %w", e.Name, err)
 		}
+		if err := c.addPodIdentityAgent(e); err != nil {
+			return AddonCatalog{}, fmt.Errorf("addons.yaml: %s: %w", e.Name, err)
+		}
 	}
 	if len(c.Defaults()) == 0 {
 		return AddonCatalog{}, errors.New("addons.yaml: no default add-on")
 	}
+	if len(c.setups) > 0 && c.podIdentityAgent == "" {
+		return AddonCatalog{}, errors.New("addons.yaml: setups use EKS Pod Identity, but no entry has podIdentityAgent: true")
+	}
 	return c, nil
+}
+
+// addPodIdentityAgent keeps the entry that is the Pod Identity agent: one
+// at most, and without a setup of its own (it hands out the credentials).
+func (c *AddonCatalog) addPodIdentityAgent(e AddonEntry) error {
+	switch {
+	case !e.PodIdentityAgent:
+		return nil
+	case c.podIdentityAgent != "":
+		return fmt.Errorf("podIdentityAgent is %s's already", c.podIdentityAgent)
+	case e.Setup != nil:
+		return errors.New("podIdentityAgent: the agent cannot have a setup")
+	}
+	c.podIdentityAgent = e.Name
+	return nil
 }
 
 func (c AddonCatalog) addPlacement(e AddonEntry) error {

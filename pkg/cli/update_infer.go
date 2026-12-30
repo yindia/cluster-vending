@@ -40,12 +40,15 @@ func inferredMask(o Options, what string, current, desired proto.Message, accept
 }
 
 // clusterAsStored is the manifest's cluster with what the server merges in
-// itself (the default add-ons), so it compares with the resolved spec: for
-// a server that cannot answer the cluster as requested.
-func clusterAsStored(cl *cloudv1.Cluster) *cloudv1.Cluster {
+// itself (the default add-ons; none for an imported cluster, which has the
+// add-ons it names: cluster.ResolveAddons), so it compares with the
+// resolved spec of current: for a server that cannot answer the cluster as
+// requested. A cluster is imported when its status has an import plan
+// (ClusterStatus.import), which the server sets for imported clusters only.
+func clusterAsStored(cl, current *cloudv1.Cluster) *cloudv1.Cluster {
 	out := proto.CloneOf(cl)
 	if aws := out.GetSpec().GetAws(); len(aws.GetAddons()) > 0 {
-		aws.Addons = cluster.MergeAddons(aws.GetAddons())
+		aws.Addons = cluster.ResolveAddons(aws.GetAddons(), current.GetStatus().GetImport() != nil)
 	}
 	return out
 }

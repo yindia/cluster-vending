@@ -12,6 +12,11 @@
 #              these: TestAddonCatalogMatchesTheAPI fails otherwise.
 #   default    every cluster gets it (spec.aws.addons is merged into the
 #              default set by name).
+#   podIdentityAgent  the add-on is the EKS Pod Identity agent: one entry
+#              at most, without a setup. Every setup's role reaches its
+#              pods through it, so a cluster whose spec has an add-on with
+#              a setup (or a component whose IAM is PodIdentity) gets it
+#              too, also an imported one (pkg/cluster WithPodIdentityAgent).
 #   placement  the add-on's controller pods run on the default node pool
 #              (the system group): its labels become their nodeSelector
 #              and they tolerate each of its taints, written into the
@@ -84,6 +89,7 @@ addons:
 
   - name: eks-pod-identity-agent
     default: true
+    podIdentityAgent: true
 
   - name: aws-ebs-csi-driver
     default: true

@@ -49,11 +49,22 @@ func DefaultAddonPlans() []AddonPlan {
 	return out
 }
 
-func (b clusterBuilder) addons() []client.Object {
-	plans := b.p.Addons
-	if len(plans) == 0 {
-		plans = DefaultAddonPlans()
+// AddonPlans are the add-ons the plan renders: Addons; when empty, the
+// default add-ons for a cluster the platform created, and none for an
+// imported one (it has the add-ons its import found, and no other).
+func (p ClusterPlan) AddonPlans() []AddonPlan {
+	switch {
+	case len(p.Addons) > 0:
+		return p.Addons
+	case p.Imported():
+		return nil
+	default:
+		return DefaultAddonPlans()
 	}
+}
+
+func (b clusterBuilder) addons() []client.Object {
+	plans := b.p.AddonPlans()
 	out := make([]client.Object, 0, len(plans)*4)
 	for _, a := range plans {
 		out = append(out, b.addon(a))

@@ -143,10 +143,7 @@ func (b clusterBuilder) nodeGroupName() string {
 // identity association of each add-on whose setup has protectIAM until
 // the add-on is gone.
 func (b clusterBuilder) addonIAMUsagePairs() []UsagePair {
-	plans := b.p.Addons
-	if len(plans) == 0 {
-		plans = DefaultAddonPlans()
-	}
+	plans := b.p.AddonPlans()
 	var pairs []UsagePair
 	for _, a := range plans {
 		s, ok := addonCatalog.setups[a.Name]

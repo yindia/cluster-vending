@@ -16,13 +16,24 @@ import (
 
 // prepareVersions gets spec ready for the reconciler to resolve its
 // versions after an update of the Kubernetes version or the add-ons: the
-// add-ons are merged into the defaults again, and a cluster stored
+// add-ons are merged into the defaults again (not an imported cluster's:
+// it has the add-ons it names, and the Pod Identity agent when one of them
+// needs it: corecluster.ResolveAddons), and a cluster stored
 // without a Kubernetes version keeps the one it runs, so an add-on change
 // does not upgrade it. It does not look at the cloud: which versions EKS
 // offers is found out by the reconciler before it applies the change
 // (reconcilecluster: resolve).
 func (s *ClusterService) prepareVersions(ctx context.Context, row *model.Cluster, spec *cloudv1.ClusterSpec) error {
-	spec.GetAws().Addons = corecluster.MergeAddons(spec.GetAws().GetAddons())
+	spec.GetAws().Addons = corecluster.ResolveAddons(spec.GetAws().GetAddons(), row.Imported)
+	if row.Imported && s.Reconciler != nil && reconcilecluster.PlatformManaged(row) {
+		// The platform components it gets that use Pod Identity need the
+		// agent too.
+		components, err := s.PodIdentityComponents(ctx, string(row.Provider))
+		if err != nil {
+			return err
+		}
+		spec.GetAws().Addons = corecluster.WithPodIdentityAgent(spec.GetAws().GetAddons(), components)
+	}
 	if spec.GetControlPlane().GetKubernetesVersion() != "" {
 		return nil
 	}

@@ -91,7 +91,7 @@ func ClusterUpdate(ctx context.Context, c Clients, o Options) (proto.Message, er
 	current, desired := read.GetCluster(), cl
 	if !read.GetAsRequested() {
 		// Only the resolved spec: compare with what the server merges in.
-		desired = clusterAsStored(cl)
+		desired = clusterAsStored(cl, current)
 	}
 	desired = withoutAutomaticVersion(o, current, desired)
 	emptied, err := m.emptied(cl.ProtoReflect().Descriptor())

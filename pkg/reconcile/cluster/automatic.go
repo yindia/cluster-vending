@@ -11,8 +11,9 @@ import (
 // SetAutomaticVersion changes row to the Kubernetes minor an automatic
 // upgrade moves it to, as UpdateCluster of
 // spec.control_plane.kubernetes_version does: the spec and the client's
-// input ask for it, the add-ons are merged with the defaults (their
-// versions are looked up again for the new minor), and a new generation
+// input ask for it, the add-ons are merged with the defaults (an
+// imported cluster's are the ones it names: corecluster.ResolveAddons;
+// their versions are looked up again for the new minor), and a new generation
 // is stored for the reconciler to resolve and apply (its resolved
 // generation stays behind). The caller stores row, etag-guarded.
 func SetAutomaticVersion(row *model.Cluster, version string) error {
@@ -25,7 +26,7 @@ func SetAutomaticVersion(row *model.Cluster, version string) error {
 	}
 	spec.ControlPlane.KubernetesVersion = version
 	if aws := spec.GetAws(); aws != nil {
-		aws.Addons = corecluster.MergeAddons(aws.GetAddons())
+		aws.Addons = corecluster.ResolveAddons(aws.GetAddons(), row.Imported)
 	}
 	if row.Spec, err = Encode(spec); err != nil {
 		return err

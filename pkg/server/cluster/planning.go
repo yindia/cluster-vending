@@ -149,8 +149,14 @@ func (s *ClusterService) renderChanges(ctx context.Context, render crossplaneaws
 				adjust(body)
 			}
 		},
-		CreateDetail: func(body *unstructured.Unstructured) string { return corecluster.CreateDetail(body, replacing) },
-		Replacing:    func(body *unstructured.Unstructured) bool { return replacing && body.GetKind() == "NodeGroup" },
+		CreateDetail: func(body *unstructured.Unstructured) string {
+			// The Pod Identity agent an add-on of the render pulled in says why.
+			if detail := corecluster.AddonCreateDetail(body, render.AddonPlans()); detail != "" {
+				return detail
+			}
+			return corecluster.CreateDetail(body, replacing)
+		},
+		Replacing: func(body *unstructured.Unstructured) bool { return replacing && body.GetKind() == "NodeGroup" },
 	}
 	versions, rendered, err := snapshot.Render(ctx, crossplaneaws.ClusterResources(render), plan)
 	return versions, rendered, service.ToConnect(err)

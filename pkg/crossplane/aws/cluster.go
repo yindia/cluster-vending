@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strings"
 
 	xpv2 "github.com/crossplane/crossplane/apis/v2/core/v2"
 	awscwl "github.com/upbound/provider-aws/v2/apis/namespaced/cloudwatchlogs/v1beta1"
@@ -71,7 +72,8 @@ type ClusterPlan struct {
 
 	NodePool        NodePoolPlan
 	AdminPrincipals []string
-	// Addons are the cluster's add-ons; empty renders DefaultAddonPlans.
+	// Addons are the cluster's add-ons; empty renders DefaultAddonPlans
+	// (none for an imported cluster: AddonPlans).
 	Addons []AddonPlan
 	// NodeGroupName names the default node group object (and EKS node
 	// group); empty is DefaultNodeGroupName.
@@ -228,6 +230,14 @@ type NodePoolPlan struct {
 	// LaunchTemplate, when set, is the node group's existing launch
 	// template (an imported group's).
 	LaunchTemplate *LaunchTemplatePlan `json:"launchTemplate,omitempty"`
+	// Version is an adopted node group's Kubernetes version as its import
+	// found it, under the control plane's ControlPlaneVersion. The group
+	// keeps it while the control plane stays on that minor: a takeover
+	// does not upgrade the nodes. Once an upgrade moves the control plane
+	// on, the group follows it like any node group. Empty for a group the
+	// platform created (and an import stored before it existed).
+	Version             string `json:"version,omitempty"`
+	ControlPlaneVersion string `json:"controlPlaneVersion,omitempty"`
 }
 
 // TaintPlan is a node taint; Effect is the EKS spelling (NO_SCHEDULE, ...).
@@ -613,9 +623,33 @@ func DesiredSizeAtCreateOnly(u *unstructured.Unstructured) {
 	}
 }
 
-func (b clusterBuilder) nodeVersion() string {
-	if b.p.NodeKubernetesVersion != "" {
-		return b.p.NodeKubernetesVersion
+func (b clusterBuilder) nodeVersion() string { return b.p.NodeGroupVersion() }
+
+// NodeGroupVersion is the Kubernetes version the default node group is
+// rendered at: NodeKubernetesVersion during an upgrade, else
+// KubernetesVersion; an adopted group's own version (NodePoolPlan.Version)
+// while that is still the minor of the control plane it was found under.
+func (p ClusterPlan) NodeGroupVersion() string {
+	v := p.KubernetesVersion
+	if p.NodeKubernetesVersion != "" {
+		v = p.NodeKubernetesVersion
 	}
-	return b.p.KubernetesVersion
+	if n := p.NodePool; n.Version != "" && sameMinor(v, n.ControlPlaneVersion) {
+		return n.Version
+	}
+	return v
+}
+
+// sameMinor reports whether two Kubernetes versions are of one minor
+// ("1.31" and "1.31.2"); false when either is empty.
+func sameMinor(a, b string) bool {
+	return a != "" && b != "" && minorOf(a) == minorOf(b)
+}
+
+// minorOf is "major.minor" of a version.
+func minorOf(v string) string {
+	if parts := strings.SplitN(strings.TrimPrefix(v, "v"), ".", 3); len(parts) >= 2 {
+		return parts[0] + "." + parts[1]
+	}
+	return v
 }

@@ -37,6 +37,9 @@ type WorkloadObject struct {
 	// DeletedAt is when its deletion was asked for (its deletion
 	// timestamp); zero when it is not being deleted.
 	DeletedAt time.Time
+	// Labels are its labels: whether the platform applied it (a NodePool
+	// or EC2NodeClass), which NodePool a NodeClaim is of.
+	Labels map[string]string
 }
 
 // Ref is the object as a person reads it: "Service istio-system/gw".

@@ -291,8 +291,11 @@ func TestImportClusterPlan(t *testing.T) {
 		t.Errorf("carried over: %d extra role policies (want 2), %d identity providers (want 1); lines %v", extraPolicies, idps, keys(carried))
 	}
 	left := linesBy(c, cloudv1.Disposition_DISPOSITION_NOT_IMPORTED)
-	if left["NodeGroup/gpu"] == nil || left["AccessEntry/tf:"+tfNodeRole] == nil || len(left) != 2 {
-		t.Errorf("NOT_IMPORTED = %v, want the second node group and the node role's access entry", keys(left))
+	// The default add-ons the cluster does not run as EKS add-ons stay as
+	// they are: an import does not create them.
+	if left["NodeGroup/gpu"] == nil || left["AccessEntry/tf:"+tfNodeRole] == nil || left["Addon/tf:eks-pod-identity-agent"] == nil ||
+		left["Addon/tf:aws-ebs-csi-driver"] == nil || len(left) != 4 {
+		t.Errorf("NOT_IMPORTED = %v, want the second node group, the node role's access entry and the default add-ons the cluster lacks", keys(left))
 	}
 	// The takeover only adds tags to what exists, and creates what the
 	// platform adds; the one value it changes is vpc-cni's configuration:
@@ -312,10 +315,12 @@ func TestImportClusterPlan(t *testing.T) {
 		}
 	}
 	created := linesBy(c, cloudv1.Disposition_DISPOSITION_WILL_CREATE)
-	for _, want := range []string{"ClusterAuth/" + prefix + "-auth", "Addon/" + prefix + "-addon-eks-pod-identity-agent",
-		"Addon/" + prefix + "-addon-aws-ebs-csi-driver"} {
-		if created[want] == nil {
-			t.Errorf("no WILL_CREATE line %s in %v", want, keys(created))
+	if created["ClusterAuth/"+prefix+"-auth"] == nil {
+		t.Errorf("no WILL_CREATE line ClusterAuth/%s-auth in %v", prefix, keys(created))
+	}
+	for k := range created {
+		if strings.HasPrefix(k, "Addon/") {
+			t.Errorf("WILL_CREATE line %s: an import adds no add-on", k)
 		}
 	}
 	// Nothing is listed as unchanged that the takeover touches: the roles
@@ -493,9 +498,13 @@ func TestTakeOverCluster(t *testing.T) {
 		t.Errorf("%d node groups after the takeover, want the adopted one only", n)
 	}
 	// What the plan listed as WILL_CREATE exists now.
-	for _, name := range []string{"ClusterAuth/" + prefix + "-auth", "Addon/" + prefix + "-addon-eks-pod-identity-agent"} {
-		if after[name] == nil {
-			t.Errorf("%s was not created at the takeover", name)
+	if after["ClusterAuth/"+prefix+"-auth"] == nil {
+		t.Errorf("ClusterAuth/%s-auth was not created at the takeover", prefix)
+	}
+	// A default add-on the cluster did not run is not created either.
+	for _, name := range []string{"Addon/" + prefix + "-addon-eks-pod-identity-agent", "Addon/" + prefix + "-addon-aws-ebs-csi-driver"} {
+		if after[name] != nil {
+			t.Errorf("%s was created at the takeover: the cluster did not run it as an EKS add-on", name)
 		}
 	}
 	if len(objectsOfKind(after, "Usage")) == 0 {

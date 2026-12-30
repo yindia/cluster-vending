@@ -191,7 +191,8 @@ func (t teardown) Delete(ctx context.Context, o reconcile.WorkloadObject) error 
 }
 
 func workloadObject(kind string, o client.Object) reconcile.WorkloadObject {
-	w := reconcile.WorkloadObject{Kind: kind, Namespace: o.GetNamespace(), Name: o.GetName(), Deleting: o.GetDeletionTimestamp() != nil}
+	w := reconcile.WorkloadObject{Kind: kind, Namespace: o.GetNamespace(), Name: o.GetName(), Deleting: o.GetDeletionTimestamp() != nil,
+		Labels: o.GetLabels()}
 	if ts := o.GetDeletionTimestamp(); ts != nil {
 		w.DeletedAt = ts.Time
 	}

@@ -43,3 +43,28 @@ func TestSetAutomaticVersion(t *testing.T) {
 		t.Error("the add-ons are not merged with the defaults, to be resolved for the new minor")
 	}
 }
+
+// An imported cluster keeps exactly the add-ons it names on an automatic
+// upgrade: the defaults it does not run are not added.
+func TestSetAutomaticVersionKeepsAnImportedClustersAddons(t *testing.T) {
+	spec, err := Encode(&cloudv1.ClusterSpec{Region: "us-west-1", ControlPlane: &cloudv1.ControlPlaneSpec{KubernetesVersion: "1.31"},
+		Provider: &cloudv1.ClusterSpec_Aws{Aws: &cloudv1.AwsClusterSpec{Addons: []*cloudv1.AwsAddon{{Name: "coredns", Version: "v1.11.1-eksbuild.1"}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := &model.Cluster{Resource: model.Resource{Spec: spec, Generation: 4, AppliedGeneration: 4, State: StateRunning},
+		Imported: true, ResolvedGeneration: 4}
+
+	if err := SetAutomaticVersion(row, "1.32"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := SpecOf(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	addons := got.GetAws().GetAddons()
+	if len(addons) != 1 || addons[0].GetName() != "coredns" {
+		t.Errorf("add-ons %v, want only the imported coredns", addons)
+	}
+}

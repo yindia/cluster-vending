@@ -39,6 +39,12 @@ type upgrade struct {
 	// kubelets is what the pass read of them (nil: not read).
 	karpenterNodes bool
 	kubelets       *kubeletView
+	// kept is the version the plan renders an adopted node group at while
+	// no upgrade moves it: the one its import found, under the control
+	// plane's minor (keptNodeVersion). A node group running it is not
+	// behind. Empty for a cluster the platform created, and once the
+	// target is another minor (a real upgrade: the group follows).
+	kept string
 }
 
 // componentsState is how the components stand for an upgrade's last two
@@ -69,9 +75,31 @@ func (u upgrade) controlPlaneBehind() bool {
 // yet; empty when none is behind.
 func (u upgrade) nodesBehind() string {
 	for _, v := range u.nodes {
-		if !sameMinor(v, u.target) {
+		if !u.onTarget(v) {
 			return v
 		}
+	}
+	return ""
+}
+
+// onTarget: a node group at version runs what the plan renders for it,
+// the target's minor or the adopted group's kept version.
+func (u upgrade) onTarget(version string) bool {
+	return sameMinor(version, u.target) || sameMinor(version, u.kept)
+}
+
+// keptNodeVersion is the version an adopted node group (pool, the
+// adoption's; nil for a cluster the platform created) is rendered at
+// with the control plane on target and no upgrade holding it
+// (crossplaneaws.ClusterPlan.NodeGroupVersion), when that is not
+// target's minor; empty otherwise.
+func keptNodeVersion(target string, pool *crossplaneaws.NodePoolPlan) string {
+	if pool == nil {
+		return ""
+	}
+	p := crossplaneaws.ClusterPlan{KubernetesVersion: target, NodePool: *pool}
+	if v := p.NodeGroupVersion(); !sameMinor(v, target) {
+		return v
 	}
 	return ""
 }
@@ -83,7 +111,7 @@ func (u upgrade) nodesSettled(views []*cloudv1.ManagedResource) bool {
 		return false
 	}
 	for _, v := range u.nodeSpecs {
-		if !sameMinor(v, u.target) {
+		if !u.onTarget(v) {
 			return false
 		}
 	}
@@ -150,6 +178,9 @@ func (s *Reconciler) GateUpgrade(ctx context.Context, row *model.Cluster, plan *
 	if err != nil {
 		return false, err
 	}
+	// Before any hold: what the plan renders the node group at with the
+	// control plane on the target.
+	u.kept = keptNodeVersion(plan.KubernetesVersion, &plan.NodePool)
 	step := stepUnspecified
 	if stored := storedUpgrade(row); sameMinor(stored.GetToVersion(), u.target) {
 		step = stepOf(stored)
